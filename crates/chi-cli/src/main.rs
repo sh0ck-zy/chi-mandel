@@ -1,5 +1,6 @@
 //! Ç-Mandel command-line interface.
 
+mod bench_cmd;
 mod inspect_cmd;
 mod render_cmd;
 
@@ -22,14 +23,7 @@ enum Command {
     /// Render a viewport to an image and scientific buffers.
     Render(render_cmd::RenderArgs),
     /// Run a benchmark suite and export results.
-    Benchmark {
-        /// Path to a benchmark suite JSON file.
-        #[arg(long)]
-        suite: String,
-        /// Output JSON path.
-        #[arg(long)]
-        output: String,
-    },
+    Benchmark(bench_cmd::BenchArgs),
     /// Show the planner's tile plan for a render request without executing it.
     InspectPlan(inspect_cmd::InspectArgs),
 }
@@ -58,7 +52,13 @@ fn main() -> std::process::ExitCode {
                 std::process::ExitCode::FAILURE
             }
         },
-        Some(Command::Benchmark { .. }) => not_yet("benchmark", "Milestone 8"),
+        Some(Command::Benchmark(args)) => match bench_cmd::run(&args) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("benchmark failed: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        },
         Some(Command::InspectPlan(args)) => match inspect_cmd::run(&args) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(err) => {
@@ -67,10 +67,4 @@ fn main() -> std::process::ExitCode {
             }
         },
     }
-}
-
-fn not_yet(command: &str, milestone: &str) -> std::process::ExitCode {
-    eprintln!("`{command}` is not implemented yet; it arrives in {milestone}.");
-    eprintln!("Current: {}", chi_core::CURRENT_MILESTONE);
-    std::process::ExitCode::FAILURE
 }

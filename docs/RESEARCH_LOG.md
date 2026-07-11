@@ -313,3 +313,38 @@ frame tests: zero unresolved, zero failures, cache reuse intact.
 
 Decision:
 Proceed to Milestone 8 (benchmark framework).
+
+---
+
+Date: 2026-07-11
+Commit: (milestone 8)
+
+Question:
+Does one command produce a fair, repeatable comparison of baselines
+A-E with exportable metrics?
+
+Change:
+New chi-bench crate: Suite JSON (cases with workload classes, per-case
+strategy lists), runner with warmups + repeats and medians, quality
+sampled against the big oracle at estimated precision (same judge for
+every strategy), JSON/CSV/Markdown export. CLI benchmark subcommand.
+fixtures/benchmark-suites/core.json covers classes A-F. Navigation
+sequences (class G) deferred to a later suite revision.
+
+Benchmark (core suite, commit 05af4dd, M4 Pro, 3 repeats + 1 warmup,
+19.6 s total):
+- extreme-deep-escaping: cpu_big 448 ms; fixed pert 1.1 ms; adaptive
+  2.2 ms (~200-400x, zero big evals, zero unresolved).
+- extreme-deep-seahorse: cpu_big 3596 ms; fixed 4.4 ms; adaptive 11 ms.
+- interior: adaptive 1.9 ms beats everything incl. gpu_f32 2.7 ms
+  (113x vs cpu_f64) via validated classification.
+- fast-exterior: fixed perturbation leaves 30% unresolved (reference
+  escapes at n=3, orbit ends); adaptive avoids by planning GPU direct.
+- full-set / moderate-deep: adaptive 22-26 ms LOSES to gpu_f32 2.2 ms;
+  per-tile CPU sampling dominates. This is the falsification signal
+  §1.5 warns about ("planner overhead cancels saved work") on easy
+  views, to be attacked before the Milestone 9 verdict.
+
+Decision:
+Reduce planner overhead (parallel sampling), then run experiment V1
+and write the honest verdict against the predeclared gates.

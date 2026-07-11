@@ -1,0 +1,75 @@
+{
+  "config": { "warmup": 1, "repeats": 3, "quality_samples_per_axis": 8 },
+  "cases": [
+    {
+      "id": "full-set",
+      "class": "full_set",
+      "viewport": {
+        "center_re": "-0.5", "center_im": "0", "width": "3.5",
+        "pixel_width": 512, "pixel_height": 384
+      },
+      "max_iterations": 1000,
+      "strategies": ["cpu_f64", "gpu_f32", "fixed_perturbation", "adaptive_v1"]
+    },
+    {
+      "id": "fast-exterior",
+      "class": "fast_exterior",
+      "viewport": {
+        "center_re": "1.5", "center_im": "1.5", "width": "1",
+        "pixel_width": 512, "pixel_height": 384
+      },
+      "max_iterations": 500,
+      "strategies": ["cpu_f64", "gpu_f32", "cpu_big", "fixed_perturbation", "adaptive_v1"]
+    },
+    {
+      "id": "interior",
+      "class": "interior",
+      "viewport": {
+        "center_re": "-0.15", "center_im": "0", "width": "0.2",
+        "pixel_width": 256, "pixel_height": 192
+      },
+      "max_iterations": 2000,
+      "strategies": ["cpu_f64", "gpu_f32", "fixed_perturbation", "adaptive_v1"]
+    },
+    {
+      "id": "seahorse-boundary",
+      "class": "boundary",
+      "viewport": {
+        "center_re": "-0.74364388703715870475", "center_im": "0.13182590420533251642",
+        "width": "0.005", "pixel_width": 256, "pixel_height": 192
+      },
+      "max_iterations": 2000,
+      "strategies": ["cpu_f64", "gpu_f32", "fixed_perturbation", "adaptive_v1"]
+    },
+    {
+      "id": "moderate-deep",
+      "class": "moderate_deep",
+      "viewport": {
+        "center_re": "-0.74364388703715870475219150601", "center_im": "0.13182590420533251642543153398",
+        "width": "0.000000001", "pixel_width": 256, "pixel_height": 192
+      },
+      "max_iterations": 5000,
+      "strategies": ["cpu_f64", "gpu_f32", "fixed_perturbation", "adaptive_v1"]
+    },
+    {
+      "id": "extreme-deep-escaping",
+      "class": "extreme_deep",
+      "viewport": {
+        "center_re": "-0.235125", "center_im": "0.827215",
+        "width": "0.00000000000001", "pixel_width": 128, "pixel_height": 96
+      },
+      "max_iterations": 3000,
+      "strategies": ["cpu_big", "fixed_perturbation", "adaptive_v1"]
+    },
+    {
+      "id": "extreme-deep-seahorse",
+      "class": "extreme_deep",
+      "viewport": {
+        "center_re": "-0.74364388703715870475219150601204828404", "center_im": "0.13182590420533251642543153398306528294",
+        "width": "0.00000000000001", "pixel_width": 128, "pixel_height": 96
+      },
+      "max_iterations": 3000,
+      "strategies": ["cpu_big", "fixed_perturbation", "adaptive_v1"]
+    }
+  ]
+}

@@ -703,11 +703,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "chi-cli"
+name = "chi-bench"
 version = "0.1.0"
 dependencies = [
  "chi-core",
  "chi-cpu",
+ "chi-gpu",
+ "chi-numerics",
+ "chi-planner",
+ "chi-reference",
+ "chi-render",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "chi-cli"
+version = "0.1.0"
+dependencies = [
+ "chi-bench",
+ "chi-core",
+ "chi-cpu",
+ "chi-gpu",
  "chi-numerics",
  "chi-planner",
  "chi-render",
