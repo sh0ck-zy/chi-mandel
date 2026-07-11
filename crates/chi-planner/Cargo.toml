@@ -1,0 +1,18 @@
+[package]
+name = "chi-planner"
+description = "Adaptive planning for Ç-Mandel: tile grid, sampling, feature extraction, strategy selection with inspectable reasons."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chi-core = { path = "../chi-core" }
+chi-cpu = { path = "../chi-cpu" }
+chi-numerics = { path = "../chi-numerics" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

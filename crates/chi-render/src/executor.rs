@@ -1,0 +1,400 @@
+//! Frame plan execution: dispatch each tile to its planned backend,
+//! validate heuristic classifications, and maintain the tile cache.
+
+use chi_core::{
+    ComputeStrategy, PixelResult, PixelStatus, ResolvedViewport, ScientificField, TileBounds,
+    TileId, TilePlan,
+};
+use chi_cpu::escape_time;
+use chi_gpu::GpuContext;
+use chi_numerics::Complex64;
+use chi_planner::FramePlan;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::time::Instant;
+
+/// Identity of a tile result: the exact observation it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct CacheKey {
+    center_re_bits: u64,
+    center_im_bits: u64,
+    width_bits: u64,
+    pixel_width: u32,
+    pixel_height: u32,
+    tile: TileId,
+    max_iterations: u32,
+}
+
+impl CacheKey {
+    fn new(viewport: &ResolvedViewport, tile: TileId, max_iterations: u32) -> Self {
+        Self {
+            center_re_bits: viewport.center_re.to_bits(),
+            center_im_bits: viewport.center_im.to_bits(),
+            width_bits: viewport.width.to_bits(),
+            pixel_width: viewport.pixel_width,
+            pixel_height: viewport.pixel_height,
+            tile,
+            max_iterations,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedTile {
+    bounds: TileBounds,
+    statuses: Vec<PixelStatus>,
+    iterations: Vec<u32>,
+    smooth: Vec<f32>,
+}
+
+/// Per-strategy execution counts for telemetry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExecutionTelemetry {
+    pub tiles_by_strategy: HashMap<String, u32>,
+    pub pixels_by_strategy: HashMap<String, u64>,
+    pub gpu_ms: f64,
+    pub cpu_ms: f64,
+    pub classify_ms: f64,
+    pub cache_ms: f64,
+    pub classify_validation_ms: f64,
+    /// Classified tiles whose validation samples disagreed and were
+    /// recomputed with the CPU f64 fallback.
+    pub classify_fallbacks: u32,
+    pub cache_hits: u32,
+}
+
+/// Executes frame plans and owns the tile result cache.
+pub struct PlanExecutor {
+    cache: HashMap<CacheKey, CachedTile>,
+    /// Samples per classified tile used to double-check classification.
+    classify_validation_samples: u32,
+    max_cache_tiles: usize,
+}
+
+impl Default for PlanExecutor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PlanExecutor {
+    pub fn new() -> Self {
+        Self {
+            cache: HashMap::new(),
+            classify_validation_samples: 8,
+            max_cache_tiles: 16_384,
+        }
+    }
+
+    /// True when a tile's result for this exact observation is cached.
+    pub fn is_cached(
+        &self,
+        viewport: &ResolvedViewport,
+        tile: TileId,
+        max_iterations: u32,
+    ) -> bool {
+        self.cache
+            .contains_key(&CacheKey::new(viewport, tile, max_iterations))
+    }
+
+    /// Execute a frame plan into a scientific field.
+    ///
+    /// Every pixel of the frame ends covered because the planner emits a
+    /// leaf plan for every region (subdivide markers carry no pixels).
+    pub fn execute(
+        &mut self,
+        gpu: Option<&GpuContext>,
+        viewport: &ResolvedViewport,
+        plan: &FramePlan,
+    ) -> (ScientificField, ExecutionTelemetry) {
+        let mut field = ScientificField::new(
+            viewport.pixel_width,
+            viewport.pixel_height,
+            plan.max_iterations,
+        );
+        let mut telemetry = ExecutionTelemetry::default();
+
+        let mut gpu_tiles: Vec<&TilePlan> = Vec::new();
+
+        for tile_plan in &plan.tiles {
+            *telemetry
+                .tiles_by_strategy
+                .entry(tile_plan.strategy.name().to_owned())
+                .or_default() += 1;
+            if tile_plan.strategy != ComputeStrategy::Subdivide {
+                *telemetry
+                    .pixels_by_strategy
+                    .entry(tile_plan.strategy.name().to_owned())
+                    .or_default() += tile_plan.bounds.pixel_count();
+            }
+
+            match tile_plan.strategy {
+                ComputeStrategy::ReuseCache => {
+                    let start = Instant::now();
+                    let key = CacheKey::new(viewport, tile_plan.tile, tile_plan.max_iterations);
+                    if let Some(cached) = self.cache.get(&key) {
+                        blit_tile(&mut field, cached);
+                        telemetry.cache_hits += 1;
+                    } else {
+                        // Planner believed a cache entry existed but it
+                        // does not: recompute honestly on CPU.
+                        render_tile_cpu_f64(&mut field, viewport, tile_plan);
+                    }
+                    telemetry.cache_ms += start.elapsed().as_secs_f64() * 1e3;
+                }
+                ComputeStrategy::ClassifyUniform { status } => {
+                    let start = Instant::now();
+                    fill_tile(
+                        &mut field,
+                        &tile_plan.bounds,
+                        status,
+                        tile_plan.max_iterations,
+                    );
+                    telemetry.classify_ms += start.elapsed().as_secs_f64() * 1e3;
+
+                    // Validation fallback: sample the classified tile
+                    // against the f64 oracle; any disagreement forces a
+                    // full recompute. Heuristics never ship unchecked.
+                    let vstart = Instant::now();
+                    if !self.classification_holds(viewport, tile_plan, status) {
+                        render_tile_cpu_f64(&mut field, viewport, tile_plan);
+                        telemetry.classify_fallbacks += 1;
+                    }
+                    telemetry.classify_validation_ms += vstart.elapsed().as_secs_f64() * 1e3;
+                }
+                ComputeStrategy::CpuF64Direct | ComputeStrategy::CpuBigDirect { .. } => {
+                    // CpuBigDirect degrades to f64 until Milestone 4.
+                    let start = Instant::now();
+                    render_tile_cpu_f64(&mut field, viewport, tile_plan);
+                    telemetry.cpu_ms += start.elapsed().as_secs_f64() * 1e3;
+                }
+                ComputeStrategy::GpuF32Direct | ComputeStrategy::GpuPerturbation { .. } => {
+                    gpu_tiles.push(tile_plan);
+                }
+                ComputeStrategy::Subdivide => {
+                    // Marker only: children carry the pixels.
+                }
+            }
+        }
+
+        if !gpu_tiles.is_empty() {
+            let bounds: Vec<TileBounds> = gpu_tiles.iter().map(|t| t.bounds).collect();
+            match gpu {
+                Some(context) => {
+                    match chi_gpu::render_tiles_f32(
+                        context,
+                        viewport,
+                        &bounds,
+                        plan.max_iterations,
+                        &mut field,
+                    ) {
+                        Ok(ms) => telemetry.gpu_ms += ms,
+                        Err(err) => {
+                            // GPU failure: CPU fallback, never a blank tile.
+                            tracing::warn!(error = %err, "GPU tile batch failed; CPU fallback");
+                            let start = Instant::now();
+                            for tile_plan in &gpu_tiles {
+                                render_tile_cpu_f64(&mut field, viewport, tile_plan);
+                            }
+                            telemetry.cpu_ms += start.elapsed().as_secs_f64() * 1e3;
+                        }
+                    }
+                }
+                None => {
+                    let start = Instant::now();
+                    for tile_plan in &gpu_tiles {
+                        render_tile_cpu_f64(&mut field, viewport, tile_plan);
+                    }
+                    telemetry.cpu_ms += start.elapsed().as_secs_f64() * 1e3;
+                }
+            }
+        }
+
+        self.store_in_cache(viewport, plan, &field);
+        (field, telemetry)
+    }
+
+    /// Check a classified tile's samples against the f64 oracle.
+    fn classification_holds(
+        &self,
+        viewport: &ResolvedViewport,
+        tile_plan: &TilePlan,
+        status: PixelStatus,
+    ) -> bool {
+        let bounds = &tile_plan.bounds;
+        let n = self.classify_validation_samples;
+        for k in 0..n {
+            // Deterministic low-discrepancy-ish diagonal sample pattern,
+            // offset from the planner's corner-anchored grid so
+            // validation does not resample the same points.
+            let px = bounds.pixel_x + ((2 * k + 1) * bounds.width) / (2 * n);
+            let py = bounds.pixel_y + ((2 * (n - 1 - k) + 1) * bounds.height) / (2 * n);
+            let (re, im) = viewport.pixel_center(px, py);
+            let oracle = escape_time(Complex64::new(re, im), tile_plan.max_iterations);
+            if oracle.status != status {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn store_in_cache(
+        &mut self,
+        viewport: &ResolvedViewport,
+        plan: &FramePlan,
+        field: &ScientificField,
+    ) {
+        if self.cache.len() > self.max_cache_tiles {
+            self.cache.clear();
+        }
+        for tile_plan in &plan.tiles {
+            if tile_plan.strategy == ComputeStrategy::Subdivide {
+                continue;
+            }
+            let key = CacheKey::new(viewport, tile_plan.tile, tile_plan.max_iterations);
+            self.cache
+                .entry(key)
+                .or_insert_with(|| extract_tile(field, &tile_plan.bounds));
+        }
+    }
+}
+
+fn fill_tile(field: &mut ScientificField, bounds: &TileBounds, status: PixelStatus, iter: u32) {
+    let iteration = match status {
+        PixelStatus::InteriorCandidate => iter,
+        _ => 0,
+    };
+    for ly in 0..bounds.height {
+        for lx in 0..bounds.width {
+            field.set(
+                bounds.pixel_x + lx,
+                bounds.pixel_y + ly,
+                PixelResult {
+                    status,
+                    iteration,
+                    smooth: 0.0,
+                },
+            );
+        }
+    }
+}
+
+fn render_tile_cpu_f64(field: &mut ScientificField, viewport: &ResolvedViewport, plan: &TilePlan) {
+    let bounds = &plan.bounds;
+    for ly in 0..bounds.height {
+        for lx in 0..bounds.width {
+            let px = bounds.pixel_x + lx;
+            let py = bounds.pixel_y + ly;
+            let (re, im) = viewport.pixel_center(px, py);
+            field.set(
+                px,
+                py,
+                escape_time(Complex64::new(re, im), plan.max_iterations),
+            );
+        }
+    }
+}
+
+fn extract_tile(field: &ScientificField, bounds: &TileBounds) -> CachedTile {
+    let mut statuses = Vec::with_capacity(bounds.pixel_count() as usize);
+    let mut iterations = Vec::with_capacity(bounds.pixel_count() as usize);
+    let mut smooth = Vec::with_capacity(bounds.pixel_count() as usize);
+    for ly in 0..bounds.height {
+        for lx in 0..bounds.width {
+            let r = field.get(bounds.pixel_x + lx, bounds.pixel_y + ly);
+            statuses.push(r.status);
+            iterations.push(r.iteration);
+            smooth.push(r.smooth);
+        }
+    }
+    CachedTile {
+        bounds: *bounds,
+        statuses,
+        iterations,
+        smooth,
+    }
+}
+
+fn blit_tile(field: &mut ScientificField, cached: &CachedTile) {
+    let bounds = &cached.bounds;
+    let mut i = 0usize;
+    for ly in 0..bounds.height {
+        for lx in 0..bounds.width {
+            field.set(
+                bounds.pixel_x + lx,
+                bounds.pixel_y + ly,
+                PixelResult {
+                    status: cached.statuses[i],
+                    iteration: cached.iterations[i],
+                    smooth: cached.smooth[i],
+                },
+            );
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chi_core::Viewport;
+    use chi_planner::{plan_frame, PlannerConfig, RulesPlannerV1};
+
+    fn run_plan(n: u32, max_iter: u32) -> (ScientificField, ExecutionTelemetry, PlanExecutor) {
+        let viewport = Viewport::full_set(n, n).resolve_f64().expect("resolves");
+        let config = PlannerConfig::default();
+        let planner = RulesPlannerV1 {
+            config: config.clone(),
+        };
+        let plan = plan_frame(&planner, &config, &viewport, max_iter, &|_| false);
+        let mut executor = PlanExecutor::new();
+        let (field, telemetry) = executor.execute(None, &viewport, &plan);
+        (field, telemetry, executor)
+    }
+
+    #[test]
+    fn executed_plan_covers_every_pixel() {
+        let (field, _, _) = run_plan(256, 300);
+        assert_eq!(field.status_fraction(PixelStatus::Unresolved), 0.0);
+    }
+
+    #[test]
+    fn executed_plan_matches_direct_render_on_samples() {
+        let viewport = Viewport::full_set(256, 256)
+            .resolve_f64()
+            .expect("resolves");
+        let (field, _, _) = run_plan(256, 300);
+        let report = chi_cpu::compare_sampled(&field, &viewport, 8);
+        // ClassifyUniform can differ from the oracle only inside a tile
+        // whose 25 planner samples and 8 validation samples all agreed;
+        // allow a very small residual.
+        assert!(
+            report.status_mismatch_rate() < 0.005,
+            "status mismatch {:.4}",
+            report.status_mismatch_rate()
+        );
+    }
+
+    #[test]
+    fn second_frame_reuses_cache() {
+        let viewport = Viewport::full_set(128, 128)
+            .resolve_f64()
+            .expect("resolves");
+        let config = PlannerConfig::default();
+        let planner = RulesPlannerV1 {
+            config: config.clone(),
+        };
+        let mut executor = PlanExecutor::new();
+
+        let plan1 = plan_frame(&planner, &config, &viewport, 300, &|_| false);
+        let (field1, t1) = executor.execute(None, &viewport, &plan1);
+        assert_eq!(t1.cache_hits, 0);
+
+        let plan2 = plan_frame(&planner, &config, &viewport, 300, &|d| {
+            executor.is_cached(&viewport, d.id, 300)
+        });
+        let (field2, t2) = executor.execute(None, &viewport, &plan2);
+        assert!(t2.cache_hits > 0, "expected cache hits on identical frame");
+        assert_eq!(field1, field2, "cache must not change results");
+    }
+}

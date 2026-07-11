@@ -1,5 +1,6 @@
 //! Ç-Mandel command-line interface.
 
+mod inspect_cmd;
 mod render_cmd;
 
 use clap::{Parser, Subcommand};
@@ -30,11 +31,7 @@ enum Command {
         output: String,
     },
     /// Show the planner's tile plan for a render request without executing it.
-    InspectPlan {
-        /// Path to a render request JSON file.
-        #[arg(long)]
-        request: String,
-    },
+    InspectPlan(inspect_cmd::InspectArgs),
 }
 
 fn main() -> std::process::ExitCode {
@@ -62,7 +59,13 @@ fn main() -> std::process::ExitCode {
             }
         },
         Some(Command::Benchmark { .. }) => not_yet("benchmark", "Milestone 8"),
-        Some(Command::InspectPlan { .. }) => not_yet("inspect-plan", "Milestone 3"),
+        Some(Command::InspectPlan(args)) => match inspect_cmd::run(&args) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("inspect-plan failed: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        },
     }
 }
 

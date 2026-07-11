@@ -1,9 +1,10 @@
 //! Render orchestration for Ç-Mandel.
 //!
-//! Milestone 2: owns colorization, kept strictly separate from the
-//! scientific buffers. Tile queueing, progressive refinement, and
-//! compositing arrive with the tile system.
+//! Owns colorization (strictly separate from the scientific buffers)
+//! and frame-plan execution with the tile cache.
 
 pub mod colorize;
+pub mod executor;
 
 pub use colorize::{colorize_rgb8, colorize_rgba8};
+pub use executor::{ExecutionTelemetry, PlanExecutor};

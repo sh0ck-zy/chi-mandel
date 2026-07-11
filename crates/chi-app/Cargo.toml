@@ -13,6 +13,7 @@ path = "src/main.rs"
 chi-core = { path = "../chi-core" }
 chi-cpu = { path = "../chi-cpu" }
 chi-gpu = { path = "../chi-gpu" }
+chi-planner = { path = "../chi-planner" }
 chi-render = { path = "../chi-render" }
 eframe = "0.32"
 tracing = "0.1"

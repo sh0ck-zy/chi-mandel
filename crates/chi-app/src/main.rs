@@ -1,15 +1,15 @@
 //! Ç-Mandel desktop research UI.
 //!
-//! Milestone 2: interactive GPU-rendered navigation with pan/zoom,
-//! render-generation cancellation, sampled GPU-vs-CPU mismatch
-//! telemetry, and a diagnostic mismatch overlay.
+//! Milestone 3: adaptive planner mode with strategy overlay and a
+//! per-tile research inspector, on top of the Milestone 2 interactive
+//! GPU navigation (pan/zoom, cancellation, mismatch telemetry).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod worker;
 
 use eframe::egui;
-use worker::{RenderJob, RenderOutcome, RenderWorker};
+use worker::{PlannerMode, RenderJob, RenderOutcome, RenderWorker, TileOverlayInfo};
 
 fn main() -> eframe::Result {
     tracing_subscriber::fmt()
@@ -34,13 +34,17 @@ fn main() -> eframe::Result {
 }
 
 struct Telemetry {
-    encode_ms: f64,
-    execute_readback_ms: f64,
+    gpu_ms: f64,
+    cpu_ms: f64,
+    planning_ms: f64,
     colorize_ms: f64,
     validate_ms: f64,
     samples: u32,
     status_mismatch_rate: f64,
     iteration_mismatch_rate: f64,
+    strategy_summary: Vec<(String, u32)>,
+    classify_fallbacks: u32,
+    cache_hits: u32,
     stale_dropped: u64,
 }
 
@@ -52,14 +56,31 @@ struct ChiApp {
     center_im: f64,
     width: f64,
     max_iterations: u32,
+    mode: PlannerMode,
     show_mismatch_overlay: bool,
+    show_tile_overlay: bool,
     generation: u64,
     render_pixels: (u32, u32),
     texture: Option<egui::TextureHandle>,
     texture_generation: u64,
     mismatch_points: Vec<(u32, u32)>,
+    tiles: Vec<TileOverlayInfo>,
+    selected_tile: Option<TileOverlayInfo>,
     telemetry: Option<Telemetry>,
     adapter: String,
+}
+
+fn strategy_color(strategy: &str) -> egui::Color32 {
+    match strategy {
+        "gpu_f32" => egui::Color32::from_rgb(80, 160, 255),
+        "classify" => egui::Color32::from_rgb(80, 220, 120),
+        "cpu_f64" => egui::Color32::from_rgb(255, 170, 60),
+        "cpu_big" => egui::Color32::from_rgb(255, 80, 80),
+        "gpu_pert" => egui::Color32::from_rgb(0, 220, 220),
+        "cache" => egui::Color32::from_rgb(190, 120, 255),
+        "subdivide" => egui::Color32::from_rgb(255, 255, 100),
+        _ => egui::Color32::GRAY,
+    }
 }
 
 impl ChiApp {
@@ -75,12 +96,16 @@ impl ChiApp {
             center_im: 0.0,
             width: 3.5,
             max_iterations: 1000,
+            mode: PlannerMode::AdaptiveV1,
             show_mismatch_overlay: false,
+            show_tile_overlay: true,
             generation: 0,
             render_pixels: (0, 0),
             texture: None,
             texture_generation: 0,
             mismatch_points: Vec::new(),
+            tiles: Vec::new(),
+            selected_tile: None,
             telemetry: None,
             adapter,
         }
@@ -98,6 +123,7 @@ impl ChiApp {
             pixel_width: pixels.0,
             pixel_height: pixels.1,
             max_iterations: self.max_iterations,
+            mode: self.mode,
             egui_ctx: ctx.clone(),
         });
     }
@@ -124,33 +150,28 @@ impl ChiApp {
         }
         self.texture_generation = outcome.generation;
         self.mismatch_points = outcome.mismatch_points;
+        self.tiles = outcome.tiles;
+        self.selected_tile = None;
         let stale_dropped = self.telemetry.as_ref().map_or(0, |t| t.stale_dropped);
         self.telemetry = Some(Telemetry {
-            encode_ms: outcome.encode_ms,
-            execute_readback_ms: outcome.execute_readback_ms,
+            gpu_ms: outcome.gpu_ms,
+            cpu_ms: outcome.cpu_ms,
+            planning_ms: outcome.planning_ms,
             colorize_ms: outcome.colorize_ms,
             validate_ms: outcome.validate_ms,
             samples: outcome.samples,
             status_mismatch_rate: outcome.status_mismatch_rate,
             iteration_mismatch_rate: outcome.iteration_mismatch_rate,
+            strategy_summary: outcome.strategy_summary,
+            classify_fallbacks: outcome.classify_fallbacks,
+            cache_hits: outcome.cache_hits,
             stale_dropped,
         });
     }
-}
 
-impl eframe::App for ChiApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Drain any completed renders first.
-        let outcomes: Vec<RenderOutcome> = match &self.worker {
-            Ok(worker) => worker.try_results(),
-            Err(_) => Vec::new(),
-        };
-        for outcome in outcomes {
-            self.apply_outcome(ctx, outcome);
-        }
-
+    fn side_panel(&mut self, ctx: &egui::Context) {
         egui::SidePanel::right("telemetry")
-            .default_width(280.0)
+            .default_width(300.0)
             .show(ctx, |ui| {
                 ui.heading("Ç-Mandel");
                 ui.label(chi_core::MOTTO);
@@ -171,10 +192,31 @@ impl eframe::App for ChiApp {
 
                 let mut changed = false;
                 ui.separator();
+                let mode_before = self.mode;
+                egui::ComboBox::from_label("Planner")
+                    .selected_text(match self.mode {
+                        PlannerMode::DirectGpu => "Direct GPU (baseline)",
+                        PlannerMode::AdaptiveV1 => "Adaptive rules-v1",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.mode,
+                            PlannerMode::DirectGpu,
+                            "Direct GPU (baseline)",
+                        );
+                        ui.selectable_value(
+                            &mut self.mode,
+                            PlannerMode::AdaptiveV1,
+                            "Adaptive rules-v1",
+                        );
+                    });
+                changed |= self.mode != mode_before;
+
                 ui.label("Max iterations");
                 changed |= ui
                     .add(egui::Slider::new(&mut self.max_iterations, 100..=20000).logarithmic(true))
                     .changed();
+                ui.checkbox(&mut self.show_tile_overlay, "Strategy overlay");
                 ui.checkbox(&mut self.show_mismatch_overlay, "Mismatch overlay");
                 if ui.button("Reset view").clicked() {
                     self.center_re = -0.5;
@@ -189,20 +231,68 @@ impl eframe::App for ChiApp {
                 ui.separator();
                 ui.label("Telemetry");
                 if let Some(t) = &self.telemetry {
-                    ui.monospace(format!("encode      {:7.2} ms", t.encode_ms));
-                    ui.monospace(format!("gpu+readbk  {:7.2} ms", t.execute_readback_ms));
+                    ui.monospace(format!("planning    {:7.2} ms", t.planning_ms));
+                    ui.monospace(format!("gpu         {:7.2} ms", t.gpu_ms));
+                    ui.monospace(format!("cpu         {:7.2} ms", t.cpu_ms));
                     ui.monospace(format!("colorize    {:7.2} ms", t.colorize_ms));
                     ui.monospace(format!("validate    {:7.2} ms", t.validate_ms));
                     ui.monospace(format!("samples     {:7}", t.samples));
                     ui.monospace(format!("status mism {:7.4}", t.status_mismatch_rate));
                     ui.monospace(format!("iter mism   {:7.4}", t.iteration_mismatch_rate));
+                    ui.monospace(format!("cache hits  {:7}", t.cache_hits));
+                    ui.monospace(format!("cls fallbk  {:7}", t.classify_fallbacks));
                     ui.monospace(format!("stale drop  {:7}", t.stale_dropped));
+                    if !t.strategy_summary.is_empty() {
+                        ui.separator();
+                        ui.label("Tiles by strategy");
+                        for (name, count) in &t.strategy_summary {
+                            ui.horizontal(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(10.0, 10.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(rect, 2.0, strategy_color(name));
+                                ui.monospace(format!("{name:<10} {count}"));
+                            });
+                        }
+                    }
                 }
                 ui.monospace(format!("generation  {:7}", self.generation));
                 if self.texture_generation < self.generation {
                     ui.spinner();
                 }
+
+                if let Some(tile) = &self.selected_tile {
+                    ui.separator();
+                    ui.label("Tile inspector");
+                    ui.monospace(format!(
+                        "level {} @ ({}, {}) {}x{}",
+                        tile.level,
+                        tile.bounds.pixel_x,
+                        tile.bounds.pixel_y,
+                        tile.bounds.width,
+                        tile.bounds.height
+                    ));
+                    ui.monospace(format!("strategy: {}", tile.strategy));
+                    ui.monospace(format!("iterations: {}", tile.max_iterations));
+                    ui.label(format!("reason: {}", tile.reason));
+                }
             });
+    }
+}
+
+impl eframe::App for ChiApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Drain any completed renders first.
+        let outcomes: Vec<RenderOutcome> = match &self.worker {
+            Ok(worker) => worker.try_results(),
+            Err(_) => Vec::new(),
+        };
+        for outcome in outcomes {
+            self.apply_outcome(ctx, outcome);
+        }
+
+        self.side_panel(ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let size = ui.available_size();
@@ -231,6 +321,27 @@ impl eframe::App for ChiApp {
                     self.center_re -= f64::from(delta.x) * units_per_point;
                     self.center_im += f64::from(delta.y) * units_per_point;
                     changed = true;
+                }
+            }
+
+            if response.clicked() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let (pw, ph) = self.render_pixels;
+                    let px = ((pos.x - rect.min.x) / rect.width() * pw as f32) as u32;
+                    let py = ((pos.y - rect.min.y) / rect.height() * ph as f32) as u32;
+                    // Deepest (leaf) tile containing the click wins.
+                    self.selected_tile = self
+                        .tiles
+                        .iter()
+                        .filter(|t| {
+                            t.strategy != "subdivide"
+                                && px >= t.bounds.pixel_x
+                                && px < t.bounds.pixel_x + t.bounds.width
+                                && py >= t.bounds.pixel_y
+                                && py < t.bounds.pixel_y + t.bounds.height
+                        })
+                        .max_by_key(|t| t.level)
+                        .cloned();
                 }
             }
 
@@ -286,18 +397,53 @@ impl eframe::App for ChiApp {
                 }
             }
 
-            if self.show_mismatch_overlay && !self.mismatch_points.is_empty() {
-                let (pw, ph) = self.render_pixels;
-                if pw > 0 && ph > 0 {
-                    for &(px, py) in &self.mismatch_points {
-                        let x = rect.min.x + rect.width() * (px as f32 + 0.5) / pw as f32;
-                        let y = rect.min.y + rect.height() * (py as f32 + 0.5) / ph as f32;
-                        painter.circle_stroke(
-                            egui::pos2(x, y),
-                            3.0,
-                            egui::Stroke::new(1.5_f32, egui::Color32::RED),
-                        );
+            let (pw, ph) = self.render_pixels;
+            let to_screen = |px: u32, py: u32| -> egui::Pos2 {
+                egui::pos2(
+                    rect.min.x + rect.width() * px as f32 / pw as f32,
+                    rect.min.y + rect.height() * py as f32 / ph as f32,
+                )
+            };
+
+            if self.show_tile_overlay && pw > 0 && ph > 0 {
+                for tile in &self.tiles {
+                    if tile.strategy == "subdivide" {
+                        continue;
                     }
+                    let min = to_screen(tile.bounds.pixel_x, tile.bounds.pixel_y);
+                    let max = to_screen(
+                        tile.bounds.pixel_x + tile.bounds.width,
+                        tile.bounds.pixel_y + tile.bounds.height,
+                    );
+                    painter.rect_stroke(
+                        egui::Rect::from_min_max(min, max),
+                        0.0,
+                        egui::Stroke::new(1.0_f32, strategy_color(tile.strategy)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if let Some(tile) = &self.selected_tile {
+                    let min = to_screen(tile.bounds.pixel_x, tile.bounds.pixel_y);
+                    let max = to_screen(
+                        tile.bounds.pixel_x + tile.bounds.width,
+                        tile.bounds.pixel_y + tile.bounds.height,
+                    );
+                    painter.rect_stroke(
+                        egui::Rect::from_min_max(min, max),
+                        0.0,
+                        egui::Stroke::new(2.5_f32, egui::Color32::WHITE),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+
+            if self.show_mismatch_overlay && !self.mismatch_points.is_empty() && pw > 0 && ph > 0 {
+                for &(px, py) in &self.mismatch_points {
+                    painter.circle_stroke(
+                        to_screen(px, py),
+                        3.0,
+                        egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                    );
                 }
             }
         });

@@ -109,3 +109,55 @@ Proceed to Milestone 3 (tile system and deterministic planner).
 Next:
 Tile grid, tile sampling/features, easy/difficult classification,
 planner V1 rules with inspectable reasons, planner overlay in app.
+
+---
+
+Date: 2026-07-11
+Commit: (milestone 3)
+
+Question:
+Can a deterministic tile planner select locally appropriate strategies
+with inspectable reasons and measured overhead?
+
+Hypothesis:
+Sparse per-tile sampling (5x5 f64 escapes) gives features (class
+fractions, escape variance, boundary transition rate) sufficient to
+route tiles to classify / GPU / subdivide / cache with low overhead.
+
+Change:
+chi-core tile types (TileId/Bounds/Features/Plan, ComputeStrategy,
+PlannerReason with stable codes); chi-planner (base grid, subdivision,
+feature extraction, FixedPlannerV0, RulesPlannerV1, plan_frame with
+measured PlanTiming); chi-gpu render_tiles_f32 (single pass, dynamic
+uniform offsets, computes only planned tiles); chi-render PlanExecutor
+(classify fill + validation fallback via 8 oracle samples, CPU f64
+tiles, batched GPU tiles, exact-observation tile cache); CLI
+inspect-plan; app planner mode + strategy overlay + tile inspector.
+
+Benchmark:
+1024x768 @ 1000 iters full set, rules-v1: 920 planned tiles, sampling
+28.1 ms, decide 0.14 ms. App frame: planning 24 ms, gpu 98 ms, cpu
+2.8 ms; status mismatch 0.0000; 1 classify fallback caught by
+validation. Second identical frame: full cache reuse (test-verified).
+
+Result:
+Plans are deterministic and serializable (byte-identical JSON across
+runs), every decision carries a reason, subdivision is bounded, and the
+executed adaptive frame matches the oracle on samples (<0.5% status
+mismatch allowed, observed 0.0000-0.005).
+
+Interpretation:
+The planner works and is inspectable, but adaptive GPU execution (many
+small dispatches, 98 ms) currently loses to one full-frame dispatch
+(38 ms) on shallow views: per-dispatch overhead dominates. This is the
+expected honest baseline for the Milestone 8/9 experiments; the win
+must come from avoided interior iteration and (later) avoided
+arbitrary-precision work, and batching can be improved.
+
+Decision:
+Proceed to Milestone 4 (arbitrary-precision oracle via rug).
+
+Next:
+Decimal-string persistence end-to-end, rug-based escape iteration,
+precision estimator, convergence validation, high-precision cost
+measurement.

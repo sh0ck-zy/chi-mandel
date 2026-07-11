@@ -8,6 +8,7 @@ members = [
     "crates/chi-numerics",
     "crates/chi-gpu",
     "crates/chi-render",
+    "crates/chi-planner",
 ]
 
 [workspace.package]

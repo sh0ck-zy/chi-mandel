@@ -689,6 +689,7 @@ dependencies = [
  "chi-core",
  "chi-cpu",
  "chi-gpu",
+ "chi-planner",
  "chi-render",
  "eframe",
  "tracing",
@@ -701,6 +702,7 @@ version = "0.1.0"
 dependencies = [
  "chi-core",
  "chi-cpu",
+ "chi-planner",
  "chi-render",
  "clap",
  "png",
@@ -751,10 +753,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "chi-planner"
+version = "0.1.0"
+dependencies = [
+ "chi-core",
+ "chi-cpu",
+ "chi-numerics",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "chi-render"
 version = "0.1.0"
 dependencies = [
  "chi-core",
+ "chi-cpu",
+ "chi-gpu",
+ "chi-numerics",
+ "chi-planner",
+ "serde",
+ "tracing",
 ]
 
 [[package]]

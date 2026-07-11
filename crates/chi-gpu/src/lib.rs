@@ -6,6 +6,8 @@
 
 mod context;
 mod direct;
+mod tiled;
 
 pub use context::{GpuContext, GpuError};
 pub use direct::{render_direct_f32, DirectGpuTiming};
+pub use tiled::render_tiles_f32;
