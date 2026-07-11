@@ -5,7 +5,10 @@
 
 use chi_core::ResolvedViewport;
 use chi_gpu::{GpuContext, GpuError};
-use chi_planner::{plan_frame, PlannerConfig, RulesPlannerV1};
+use chi_planner::{
+    plan_frame, CostSample, FrameObservation, FrameRoute, FrameRouter, HardwareProfile,
+    PlannerConfig, RouterV0, RulesPlannerV1,
+};
 use chi_render::PlanExecutor;
 use chi_telemetry::FrameReport;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -14,10 +17,20 @@ use std::time::Instant;
 /// How the frame gets computed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlannerMode {
+    /// The deterministic frame router picks the route (v0.2 WP2).
+    Auto,
     /// Whole frame in one direct GPU f32 pass (baseline).
     DirectGpu,
     /// Deterministic rules planner over tiles.
     AdaptiveV1,
+}
+
+/// Recent measured costs feeding the router's predictions.
+#[derive(Debug, Clone, Copy, Default)]
+struct RouteMemory {
+    previous_direct: Option<CostSample>,
+    previous_adaptive: Option<CostSample>,
+    previous_route: Option<FrameRoute>,
 }
 
 /// Per-tile info for the strategy overlay and the tile inspector.
@@ -78,7 +91,15 @@ impl RenderWorker {
             .spawn(move || {
                 let mut executor = PlanExecutor::new();
                 let mut rgba_buffer: Vec<u8> = Vec::new();
-                worker_loop(&gpu, &mut executor, &mut rgba_buffer, &job_rx, &result_tx);
+                let mut memory = RouteMemory::default();
+                worker_loop(
+                    &gpu,
+                    &mut executor,
+                    &mut rgba_buffer,
+                    &mut memory,
+                    &job_rx,
+                    &result_tx,
+                );
             })
             .map_err(|e| GpuError::Device(format!("worker thread: {e}")))?;
 
@@ -104,6 +125,7 @@ fn worker_loop(
     gpu: &GpuContext,
     executor: &mut PlanExecutor,
     rgba_buffer: &mut Vec<u8>,
+    memory: &mut RouteMemory,
     jobs: &Receiver<RenderJob>,
     results: &Sender<RenderOutcome>,
 ) {
@@ -118,7 +140,7 @@ fn worker_loop(
             }
         }
 
-        if let Err(err) = execute(gpu, executor, rgba_buffer, &job, results) {
+        if let Err(err) = execute(gpu, executor, rgba_buffer, memory, &job, results) {
             tracing::error!(generation = job.generation, error = %err, "render failed");
         }
         job.egui_ctx.request_repaint();
@@ -129,6 +151,7 @@ fn execute(
     gpu: &GpuContext,
     executor: &mut PlanExecutor,
     rgba_buffer: &mut Vec<u8>,
+    memory: &mut RouteMemory,
     job: &RenderJob,
     results: &Sender<RenderOutcome>,
 ) -> Result<(), GpuError> {
@@ -153,10 +176,34 @@ fn execute(
     let mut tiles_overlay = Vec::new();
     let mut strategy_summary = Vec::new();
 
-    let field = match job.mode {
-        PlannerMode::DirectGpu => {
-            report.route.route = "DirectGpu".to_owned();
-            report.route.reason = "manual mode selection".to_owned();
+    // Route selection: manual modes force a route; Auto asks the
+    // deterministic router with recent measured costs (v0.2 WP2).
+    let (route, route_reason) = match job.mode {
+        PlannerMode::DirectGpu => (FrameRoute::DirectGpu, "manual mode selection".to_owned()),
+        PlannerMode::AdaptiveV1 => (FrameRoute::Adaptive, "manual mode selection".to_owned()),
+        PlannerMode::Auto => {
+            let router = RouterV0::default();
+            let decision = router.route(
+                &FrameObservation {
+                    viewport_width: job.width,
+                    pixel_width: viewport.pixel_width,
+                    pixel_height: viewport.pixel_height,
+                    max_iterations: job.max_iterations,
+                    previous_direct: memory.previous_direct,
+                    previous_adaptive: memory.previous_adaptive,
+                    previous_route: memory.previous_route,
+                },
+                &HardwareProfile { has_gpu: true },
+            );
+            (decision.route, decision.reason)
+        }
+    };
+    report.route.route = route.name().to_owned();
+    report.route.reason = route_reason;
+
+    let compute_start = Instant::now();
+    let field = match route {
+        FrameRoute::DirectGpu => {
             let (field, timing) = chi_gpu::render_direct_f32(gpu, &viewport, job.max_iterations)?;
             report.gpu = timing.phases();
             report.leaf_tiles = 1;
@@ -165,9 +212,7 @@ fn execute(
                 .insert("gpu_f32".to_owned(), field.statuses.len() as u64);
             field
         }
-        PlannerMode::AdaptiveV1 => {
-            report.route.route = "Adaptive".to_owned();
-            report.route.reason = "manual mode selection".to_owned();
+        FrameRoute::Adaptive | FrameRoute::Perturbation => {
             let config = PlannerConfig::default();
             let planner = RulesPlannerV1 {
                 config: config.clone(),
@@ -246,6 +291,19 @@ fn execute(
             field
         }
     };
+
+    // Feed the router's memory with the measured compute cost.
+    let compute_ms = compute_start.elapsed().as_secs_f64() * 1e3;
+    let pixels = u64::from(viewport.pixel_width) * u64::from(viewport.pixel_height);
+    let sample = CostSample {
+        ms: compute_ms,
+        pixels,
+    };
+    match route {
+        FrameRoute::DirectGpu => memory.previous_direct = Some(sample),
+        FrameRoute::Adaptive | FrameRoute::Perturbation => memory.previous_adaptive = Some(sample),
+    }
+    memory.previous_route = Some(route);
 
     report.unresolved_fraction = field.status_fraction(chi_core::PixelStatus::Unresolved);
     report.failure_fraction = field.status_fraction(chi_core::PixelStatus::NumericalFailure);

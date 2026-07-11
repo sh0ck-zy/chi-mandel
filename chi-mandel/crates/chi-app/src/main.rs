@@ -90,7 +90,7 @@ impl ChiApp {
             center_im: 0.0,
             width: 3.5,
             max_iterations: 1000,
-            mode: PlannerMode::AdaptiveV1,
+            mode: PlannerMode::Auto,
             show_mismatch_overlay: false,
             show_tile_overlay: true,
             generation: 0,
@@ -242,10 +242,16 @@ impl ChiApp {
                 let mode_before = self.mode;
                 egui::ComboBox::from_label("Planner")
                     .selected_text(match self.mode {
+                        PlannerMode::Auto => "Auto (frame router)",
                         PlannerMode::DirectGpu => "Direct GPU (baseline)",
                         PlannerMode::AdaptiveV1 => "Adaptive rules-v1",
                     })
                     .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.mode,
+                            PlannerMode::Auto,
+                            "Auto (frame router)",
+                        );
                         ui.selectable_value(
                             &mut self.mode,
                             PlannerMode::DirectGpu,
@@ -297,6 +303,7 @@ impl ChiApp {
                 ui.label("Frame report");
                 if let Some(r) = &self.report {
                     ui.monospace(format!("route       {}", r.route.route));
+                    ui.label(format!("reason: {}", r.route.reason));
                     ui.monospace(format!("first img   {:7.2} ms", r.first_image_ms));
                     ui.monospace(format!("tex ready   {:7.2} ms", r.texture_ready_ms));
                     ui.monospace(format!("validated   {:7.2} ms", r.validated_ms));

@@ -537,3 +537,42 @@ WP3 (GPU colorization) attack.
 Decision:
 WP1 acceptance met (single-frame attribution + coverage consistency +
 JSONL sessions). Proceed to WP2 (deterministic frame router).
+
+---
+
+Date: 2026-07-12
+Commit: (v0.2 WP2)
+
+Question:
+Can a frame-level router skip detailed planning when one direct GPU
+dispatch is cheaper?
+
+Change:
+chi-planner router module: FrameRoute {DirectGpu, Adaptive,
+Perturbation}, FrameRouter trait, deterministic RouterV0. Policy: deep
+width (<1e-12) mandates the perturbation path; no GPU mandates
+adaptive; no cost history bootstraps by probing direct; otherwise the
+previous measured direct cost (scaled linearly to the current pixel
+count) is compared against hysteresis thresholds (enter adaptive above
+8 ms predicted direct cost, return below 5 ms — bracketing the ~10 ms
+break-even measured in experiment V1). The router is pure: hysteresis
+state travels in the observation. Worker: Auto mode (default) feeds
+the router with measured compute costs per route; UI shows route and
+reason (WP2 requirement).
+
+Result:
+7 router unit tests cover depth override, bootstrap probing, cheap/
+expensive history, hysteresis non-flapping between thresholds,
+resolution scaling of predictions, and no-GPU fallback. Live app
+verified: first frame routes DirectGpu with reason "no direct-cost
+history; probing with direct GPU", 1 batch / 1 dispatch.
+
+Interpretation:
+The frame report now shows colorization (palette ~58 ms at retina
+resolution) as the dominant easy-frame cost — WP3's target. The G1
+gate (easy-frame regression <=15%) will be measured end-to-end in the
+class G runs after WP3-WP5.
+
+Decision:
+Proceed to WP5 skeleton (navigation benchmark) per the plan's
+implementation order, then WP3 (GPU colorization).
