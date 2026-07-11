@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 chi-core = { path = "../chi-core" }
 chi-numerics = { path = "../chi-numerics" }
+rug = { version = "1.30.0", default-features = false, features = ["float", "std"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
@@ -16,6 +17,10 @@ criterion = "0.7"
 
 [[bench]]
 name = "render_bench"
+harness = false
+
+[[bench]]
+name = "big_bench"
 harness = false
 
 [lints]

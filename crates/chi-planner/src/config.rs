@@ -19,6 +19,9 @@ pub struct PlannerConfig {
     pub uniform_variance_threshold: f32,
     /// Viewports wider than this are shallow enough for direct GPU f32.
     pub gpu_f32_min_width: f64,
+    /// Viewports wider than this can still be mapped and iterated in
+    /// f64; below it, tiles need arbitrary precision.
+    pub cpu_f64_min_width: f64,
     /// Normalized boundary complexity above which a tile subdivides.
     pub subdivide_complexity_threshold: f32,
     /// Iteration budget used for tile sampling, as a fraction of the
@@ -35,6 +38,7 @@ impl Default for PlannerConfig {
             sample_grid: 5,
             uniform_variance_threshold: 0.02,
             gpu_f32_min_width: 1e-5,
+            cpu_f64_min_width: 1e-12,
             // With a 5x5 sample grid (40 adjacent pairs), one boundary
             // crossing produces ~0.12-0.2; refine anything above that.
             subdivide_complexity_threshold: 0.12,

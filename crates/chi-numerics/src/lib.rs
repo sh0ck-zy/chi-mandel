@@ -3,9 +3,13 @@
 //! Owns `Complex64` and coordinate parsing. `BigComplex` (rug) and
 //! precision estimation arrive in Milestone 4.
 
+pub mod big;
 mod complex64;
+pub mod precision;
 
+pub use big::{parse_decimal, BigComplex};
 pub use complex64::Complex64;
+pub use precision::{estimate_precision_bits, PrecisionGuard};
 
 /// Error parsing a decimal-string coordinate.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

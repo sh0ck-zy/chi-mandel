@@ -147,6 +147,7 @@ pub enum ReasonCode {
     BoundaryComplexSubdivide,
     MaxDepthFallback,
     ValidationFallback,
+    DeepZoomBigFloat,
 }
 
 /// The planner's decision for one tile.

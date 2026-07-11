@@ -54,6 +54,10 @@ pub struct ExecutionTelemetry {
     pub pixels_by_strategy: HashMap<String, u64>,
     pub gpu_ms: f64,
     pub cpu_ms: f64,
+    pub cpu_big_ms: f64,
+    /// Arbitrary-precision pixel evaluations performed (the expensive
+    /// work the Ç hypothesis tries to avoid).
+    pub big_pixel_evals: u64,
     pub classify_ms: f64,
     pub cache_ms: f64,
     pub classify_validation_ms: f64,
@@ -105,6 +109,19 @@ impl PlanExecutor {
         &mut self,
         gpu: Option<&GpuContext>,
         viewport: &ResolvedViewport,
+        plan: &FramePlan,
+    ) -> (ScientificField, ExecutionTelemetry) {
+        self.execute_with_source(gpu, viewport, None, plan)
+    }
+
+    /// Like [`Self::execute`], with the persisted decimal-string
+    /// viewport available so `CpuBigDirect` tiles can map pixels without
+    /// `f64` loss. Without `source`, big tiles degrade to f64.
+    pub fn execute_with_source(
+        &mut self,
+        gpu: Option<&GpuContext>,
+        viewport: &ResolvedViewport,
+        source: Option<&chi_core::Viewport>,
         plan: &FramePlan,
     ) -> (ScientificField, ExecutionTelemetry) {
         let mut field = ScientificField::new(
@@ -162,11 +179,25 @@ impl PlanExecutor {
                     }
                     telemetry.classify_validation_ms += vstart.elapsed().as_secs_f64() * 1e3;
                 }
-                ComputeStrategy::CpuF64Direct | ComputeStrategy::CpuBigDirect { .. } => {
-                    // CpuBigDirect degrades to f64 until Milestone 4.
+                ComputeStrategy::CpuF64Direct => {
                     let start = Instant::now();
                     render_tile_cpu_f64(&mut field, viewport, tile_plan);
                     telemetry.cpu_ms += start.elapsed().as_secs_f64() * 1e3;
+                }
+                ComputeStrategy::CpuBigDirect { precision_bits } => {
+                    let start = Instant::now();
+                    match source {
+                        Some(persisted) => {
+                            render_tile_cpu_big(&mut field, persisted, tile_plan, precision_bits);
+                            telemetry.big_pixel_evals += tile_plan.bounds.pixel_count();
+                        }
+                        None => {
+                            // No lossless coordinates available: degrade
+                            // to f64 rather than fabricate precision.
+                            render_tile_cpu_f64(&mut field, viewport, tile_plan);
+                        }
+                    }
+                    telemetry.cpu_big_ms += start.elapsed().as_secs_f64() * 1e3;
                 }
                 ComputeStrategy::GpuF32Direct | ComputeStrategy::GpuPerturbation { .. } => {
                     gpu_tiles.push(tile_plan);
@@ -279,6 +310,30 @@ fn fill_tile(field: &mut ScientificField, bounds: &TileBounds, status: PixelStat
     }
 }
 
+fn render_tile_cpu_big(
+    field: &mut ScientificField,
+    persisted: &chi_core::Viewport,
+    plan: &TilePlan,
+    precision_bits: u32,
+) {
+    let bounds = &plan.bounds;
+    for ly in 0..bounds.height {
+        for lx in 0..bounds.width {
+            let px = bounds.pixel_x + lx;
+            let py = bounds.pixel_y + ly;
+            let result = match chi_cpu::big_pixel_center(persisted, px, py, precision_bits) {
+                Ok(c) => chi_cpu::escape_time_big(&c, plan.max_iterations),
+                Err(_) => chi_core::PixelResult {
+                    status: PixelStatus::NumericalFailure,
+                    iteration: 0,
+                    smooth: 0.0,
+                },
+            };
+            field.set(px, py, result);
+        }
+    }
+}
+
 fn render_tile_cpu_f64(field: &mut ScientificField, viewport: &ResolvedViewport, plan: &TilePlan) {
     let bounds = &plan.bounds;
     for ly in 0..bounds.height {
@@ -373,6 +428,53 @@ mod tests {
             "status mismatch {:.4}",
             report.status_mismatch_rate()
         );
+    }
+
+    #[test]
+    fn deep_zoom_executes_with_arbitrary_precision() {
+        // Width 1e-14 over 32 px: pixel scale ~3e-16, below f64's
+        // resolution near this center (an escaping region at ~360
+        // iterations, probed with the big oracle).
+        let persisted = chi_core::Viewport {
+            center_re: "-0.235125".into(),
+            center_im: "0.827215".into(),
+            width: "0.00000000000001".into(),
+            pixel_width: 32,
+            pixel_height: 32,
+        };
+        let resolved = persisted.resolve_f64().expect("resolves");
+        let config = PlannerConfig::default();
+        let planner = RulesPlannerV1 {
+            config: config.clone(),
+        };
+        let plan = plan_frame(&planner, &config, &resolved, 3000, &|_| false);
+        assert!(plan
+            .tiles
+            .iter()
+            .all(|t| matches!(t.strategy, ComputeStrategy::CpuBigDirect { .. })));
+
+        let mut executor = PlanExecutor::new();
+        let (field, telemetry) =
+            executor.execute_with_source(None, &resolved, Some(&persisted), &plan);
+        assert_eq!(field.status_fraction(PixelStatus::Unresolved), 0.0);
+        assert_eq!(telemetry.big_pixel_evals, 32 * 32);
+        assert!(field.status_fraction(PixelStatus::Escaped) > 0.99);
+
+        // Identity spot-check: the executed result must equal a direct
+        // big evaluation of the same pixel at the plan's precision.
+        let Some(TilePlan {
+            strategy: ComputeStrategy::CpuBigDirect { precision_bits },
+            max_iterations,
+            ..
+        }) = plan.tiles.first()
+        else {
+            panic!("expected big tiles");
+        };
+        for &(px, py) in &[(0u32, 0u32), (17, 5), (31, 31)] {
+            let c = chi_cpu::big_pixel_center(&persisted, px, py, *precision_bits).expect("maps");
+            let expected = chi_cpu::escape_time_big(&c, *max_iterations);
+            assert_eq!(field.get(px, py), expected, "pixel ({px}, {py})");
+        }
     }
 
     #[test]

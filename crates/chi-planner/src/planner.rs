@@ -85,6 +85,23 @@ impl TilePlanner for RulesPlannerV1 {
                 "valid cached result for identical observation".to_owned(),
                 ConfidenceLevel::CrossChecked,
             )
+        } else if viewport.width < cfg.cpu_f64_min_width {
+            // Below f64 range the f64-sampled features are meaningless
+            // (adjacent pixels collapse), so depth overrides every
+            // feature-driven rule.
+            let precision_bits = chi_numerics::estimate_precision_bits(
+                viewport.dx,
+                &chi_numerics::PrecisionGuard::default(),
+            );
+            (
+                ComputeStrategy::CpuBigDirect { precision_bits },
+                ReasonCode::DeepZoomBigFloat,
+                format!(
+                    "width {:.2e} below f64 range; arbitrary precision at {} bits",
+                    viewport.width, precision_bits
+                ),
+                ConfidenceLevel::CrossChecked,
+            )
         } else if features.interior_fraction == 1.0 && features.estimated_boundary_complexity == 0.0
         {
             (
@@ -138,8 +155,7 @@ impl TilePlanner for RulesPlannerV1 {
                 ComputeStrategy::CpuF64Direct,
                 ReasonCode::ValidationFallback,
                 format!(
-                    "width {:.2e} below GPU f32 range; f64 fallback until \
-                     arbitrary precision lands (Milestone 4)",
+                    "width {:.2e} below GPU f32 range but within f64; CPU f64",
                     viewport.width
                 ),
                 ConfidenceLevel::CrossChecked,
@@ -202,14 +218,33 @@ pub fn plan_frame(
     let sample_iters =
         ((f64::from(max_iterations) * config.sample_iteration_fraction) as u32).max(64);
 
+    // Below f64 range, f64 sampling cannot distinguish pixels; skip it
+    // entirely (the depth rule decides without features).
+    let features_are_meaningful = viewport.width >= config.cpu_f64_min_width;
+
     while let Some(descriptor) = queue.pop() {
         let sample_start = Instant::now();
-        let mut features = extract_features(
-            viewport,
-            &descriptor.bounds,
-            config.sample_grid,
-            sample_iters,
-        );
+        let mut features = if features_are_meaningful {
+            extract_features(
+                viewport,
+                &descriptor.bounds,
+                config.sample_grid,
+                sample_iters,
+            )
+        } else {
+            chi_core::TileFeatures {
+                zoom_log10: (3.5 / viewport.width).log10(),
+                sampled_escape_min: 0,
+                sampled_escape_max: 0,
+                sampled_escape_variance: 0.0,
+                escaped_fraction: 0.0,
+                interior_fraction: 0.0,
+                unresolved_fraction: 1.0,
+                perturbation_stability_score: 0.0,
+                estimated_boundary_complexity: 0.0,
+                cache_hit: false,
+            }
+        };
         features.cache_hit = is_cached(&descriptor);
         timing.sampling_ms += sample_start.elapsed().as_secs_f64() * 1e3;
         timing.tiles_sampled += 1;
@@ -309,6 +344,36 @@ mod tests {
             .tiles
             .iter()
             .all(|t| t.strategy == ComputeStrategy::ReuseCache));
+    }
+
+    #[test]
+    fn deep_viewport_routes_to_arbitrary_precision() {
+        let viewport = chi_core::ResolvedViewport::from_center_f64(
+            -0.7436438870371587,
+            0.1318259042053325,
+            1e-14,
+            128,
+            128,
+        )
+        .expect("resolves");
+        let config = PlannerConfig::default();
+        let planner = RulesPlannerV1 {
+            config: config.clone(),
+        };
+        let plan = plan_frame(&planner, &config, &viewport, 5000, &|_| false);
+        assert!(plan
+            .tiles
+            .iter()
+            .all(|t| matches!(t.strategy, ComputeStrategy::CpuBigDirect { .. })));
+        // Precision estimate must exceed f64's 53 bits by a clear margin.
+        let Some(TilePlan {
+            strategy: ComputeStrategy::CpuBigDirect { precision_bits },
+            ..
+        }) = plan.tiles.first()
+        else {
+            panic!("expected big tiles");
+        };
+        assert!(*precision_bits >= 100, "got {precision_bits} bits");
     }
 
     #[test]

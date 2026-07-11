@@ -161,3 +161,56 @@ Next:
 Decimal-string persistence end-to-end, rug-based escape iteration,
 precision estimator, convergence validation, high-precision cost
 measurement.
+
+---
+
+Date: 2026-07-11
+Commit: (milestone 4)
+
+Question:
+Does the arbitrary-precision oracle preserve deep coordinates, converge
+deterministically, and what does it cost?
+
+Hypothesis:
+Decimal-string persistence + rug (MPFR) iteration with a pixel-scale
+precision estimator and doubling-precision convergence check gives a
+trustworthy deep-zoom ground truth.
+
+Change:
+chi-numerics: BigComplex (explicit precision), parse_decimal (no f64
+round trip), precision estimator p_bits = ceil((-log10(scale)+16) *
+log2(10)) + 32, clamped [64, 16384]. chi-cpu: escape_time_big with
+buffer-reusing MPFR loop, oracle_escape (double precision until two
+consecutive evaluations agree on status+iteration), big_pixel_center
+(lossless deep pixel mapping). Planner: depth rule (width < 1e-12)
+overrides feature rules — f64-sampled features are meaningless below
+f64 resolution — and routes to CpuBigDirect with estimated bits;
+feature sampling skipped there. Executor: real big path when the
+persisted decimal-string viewport is provided; big_pixel_evals counted.
+
+Benchmark:
+Boundary point, 5000-iteration budget: f64 7.4 us/eval; big 64 bits
+245 us, 128 bits 339 us, 256 bits 495 us, 512+ higher. Arbitrary
+precision is ~35-70x f64 — quantifying exactly what the planner must
+avoid.
+
+Result:
+40-digit coordinates survive parse/format byte-for-byte (f64 provably
+loses them); adjacent pixels at width 1e-20 are distinct in big and
+collapse in f64; oracle converges deterministically on a boundary
+point (>=128 bits, >=2 evaluations, identical across runs); deep
+32x32 tile executes entirely via CpuBigDirect and spot-checks equal
+direct big evaluation.
+
+Interpretation:
+Ground truth for deep zooms exists and its cost is measured. A full
+1024x768 frame at 5000 iters via big floats alone would take ~4 min —
+reference orbits + GPU perturbation (Milestones 5-6) are the only
+route to interactive deep zooms, exactly as the plan predicts.
+
+Decision:
+Proceed to Milestone 5 (reference orbits).
+
+Next:
+High-precision center orbit, orbit cache keyed on coordinate+precision+
+iterations, f32/f64 GPU upload representation, orbit timing telemetry.
