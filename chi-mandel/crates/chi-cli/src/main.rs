@@ -3,6 +3,7 @@
 mod bench_cmd;
 mod dataset_cmd;
 mod inspect_cmd;
+mod nav_cmd;
 mod render_cmd;
 
 use clap::{Parser, Subcommand};
@@ -29,6 +30,8 @@ enum Command {
     InspectPlan(inspect_cmd::InspectArgs),
     /// Export a teacher-grade scientific-field dataset (compression track).
     Dataset(dataset_cmd::DatasetArgs),
+    /// Run navigation (class G) sequences with per-frame telemetry.
+    Navigate(nav_cmd::NavArgs),
 }
 
 fn main() -> std::process::ExitCode {
@@ -73,6 +76,13 @@ fn main() -> std::process::ExitCode {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("dataset export failed: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        },
+        Some(Command::Navigate(args)) => match nav_cmd::run(&args) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("navigation benchmark failed: {err}");
                 std::process::ExitCode::FAILURE
             }
         },

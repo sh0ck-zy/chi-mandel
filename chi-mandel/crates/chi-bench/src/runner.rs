@@ -217,7 +217,7 @@ fn run_once(
 
 /// Sampled quality vs the big oracle at the viewport's estimated
 /// precision. The same oracle judges every strategy: fairness first.
-fn measure_quality(
+pub(crate) fn measure_quality(
     field: &ScientificField,
     viewport: &Viewport,
     max_iterations: u32,

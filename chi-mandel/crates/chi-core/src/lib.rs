@@ -21,7 +21,7 @@ pub use viewport::{ResolvedViewport, Viewport, ViewportError};
 pub const MOTTO: &str = "Never compute more Mandelbrot than the observation requires.";
 
 /// The milestone currently being implemented, per `PROJECT_PLAN.md`.
-pub const CURRENT_MILESTONE: &str = "v0.2 WP2: cheap frame router";
+pub const CURRENT_MILESTONE: &str = "v0.2 WP5: navigation benchmarks";
 
 #[cfg(test)]
 mod tests {

@@ -10,7 +10,7 @@ chi-core = { path = "../chi-core" }
 chi-cpu = { path = "../chi-cpu" }
 chi-gpu = { path = "../chi-gpu" }
 chi-numerics = { path = "../chi-numerics" }
-chi-planner = { path = "../chi-planner" }
+chi-planner = { version = "0.1.0", path = "../chi-planner" }
 chi-reference = { path = "../chi-reference" }
 chi-render = { path = "../chi-render" }
 chi-telemetry = { version = "0.1.0", path = "../chi-telemetry" }

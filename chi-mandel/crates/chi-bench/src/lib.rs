@@ -6,9 +6,11 @@
 //! Markdown report.
 
 mod export;
+pub mod navigation;
 mod runner;
 mod suite;
 
 pub use export::{to_csv, to_markdown};
+pub use navigation::{run_sequence, NavMode, NavSequenceSpec, NavSuite};
 pub use runner::{run_suite, BenchError, CaseResult, RunRecord};
 pub use suite::{BenchCase, StrategyId, Suite, SuiteConfig};

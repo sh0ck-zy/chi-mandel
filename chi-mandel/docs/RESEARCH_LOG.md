@@ -576,3 +576,38 @@ class G runs after WP3-WP5.
 Decision:
 Proceed to WP5 skeleton (navigation benchmark) per the plan's
 implementation order, then WP3 (GPU colorization).
+
+---
+
+Date: 2026-07-12
+Commit: (v0.2 WP5 skeleton)
+
+Question:
+What does exploration actually cost per mode (direct / adaptive /
+routed) across the class G sequences?
+
+Change:
+chi-bench navigation module: sequence specs (start viewport + pan/zoom
+op script) expanded deterministically; run_sequence shares the
+executor, orbit cache, and router memory across frames; per-frame
+records (route, phase times, cache hits, reused pixels, big evals,
+sampled quality) and per-sequence aggregates (median/p95/worst/total,
+route switches). Unrecorded GPU warmup so pipeline compilation is not
+billed to the first mode. CLI `navigate` subcommand; suite
+fixtures/benchmark-suites/navigation-g.json with G1-G5.
+
+Result (baseline run, nav-baseline-002):
+- G1 shallow pan: routed 25-27 ms total ~= direct 35 ms; adaptive
+  169 ms. Router protects easy frames (gate G1 direction confirmed).
+- G2 zoom / G3 mixed: routed within ~4% of direct; adaptive 3-7x.
+- G4 deep pan (width 1e-13): direct is FAST BUT WRONG — 100% sampled
+  iteration mismatch (f32 collapse); routed takes the perturbation
+  path: ~3.7 ms/frame and exact. Correct-and-fast beats fast-and-wrong.
+- G5 return path: adaptive reuses 393k pixels via 588 exact-observation
+  cache hits on the way back, yet still loses to direct overall —
+  planning overhead again. The spatial cache (WP4) must make reuse pay
+  on *overlapping* (not just identical) frames.
+
+Decision:
+WP5 skeleton complete. Next per plan order: WP3 GPU colorization, then
+WP4 spatial cache, then full class G runs for experiment V2.

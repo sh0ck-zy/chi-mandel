@@ -1,0 +1,72 @@
+{
+  "modes": ["direct", "adaptive", "routed"],
+  "sequences": [
+    {
+      "id": "G1-shallow-pan",
+      "description": "full set, 20 small horizontal pans (95% overlap per step)",
+      "start": {
+        "center_re": "-0.5", "center_im": "0", "width": "3.5",
+        "pixel_width": 512, "pixel_height": 384
+      },
+      "max_iterations": 1000,
+      "ops": [
+        { "op": "pan", "dx_frac": 0.05, "dy_frac": 0.0, "count": 20 }
+      ]
+    },
+    {
+      "id": "G2-boundary-zoom",
+      "description": "Seahorse Valley, 15 zoom steps",
+      "start": {
+        "center_re": "-0.74364388703715870475", "center_im": "0.13182590420533251642",
+        "width": "0.05", "pixel_width": 512, "pixel_height": 384
+      },
+      "max_iterations": 2500,
+      "ops": [
+        { "op": "zoom", "factor": 0.7, "count": 15 }
+      ]
+    },
+    {
+      "id": "G3-mixed",
+      "description": "zoom in, pan, zoom, pan back, zoom out",
+      "start": {
+        "center_re": "0.275", "center_im": "0.005", "width": "0.5",
+        "pixel_width": 512, "pixel_height": 384
+      },
+      "max_iterations": 2000,
+      "ops": [
+        { "op": "zoom", "factor": 0.6, "count": 5 },
+        { "op": "pan", "dx_frac": 0.1, "dy_frac": 0.05, "count": 5 },
+        { "op": "zoom", "factor": 0.6, "count": 3 },
+        { "op": "pan", "dx_frac": -0.1, "dy_frac": -0.05, "count": 5 },
+        { "op": "zoom", "factor": 1.6666666666666667, "count": 4 }
+      ]
+    },
+    {
+      "id": "G4-deep-pan",
+      "description": "small pans at fixed depth (width 1e-13, perturbation regime)",
+      "start": {
+        "center_re": "-0.235125", "center_im": "0.827215",
+        "width": "0.0000000000001", "pixel_width": 256, "pixel_height": 192
+      },
+      "max_iterations": 3000,
+      "ops": [
+        { "op": "pan", "dx_frac": 0.1, "dy_frac": 0.0, "count": 8 }
+      ]
+    },
+    {
+      "id": "G5-return-path",
+      "description": "A -> B -> C -> B -> A (exact re-observations on the way back)",
+      "start": {
+        "center_re": "-0.5", "center_im": "0", "width": "3.5",
+        "pixel_width": 512, "pixel_height": 384
+      },
+      "max_iterations": 1000,
+      "ops": [
+        { "op": "pan", "dx_frac": 0.25, "dy_frac": 0.0, "count": 1 },
+        { "op": "zoom", "factor": 0.5, "count": 1 },
+        { "op": "zoom", "factor": 2.0, "count": 1 },
+        { "op": "pan", "dx_frac": -0.25, "dy_frac": 0.0, "count": 1 }
+      ]
+    }
+  ]
+}
