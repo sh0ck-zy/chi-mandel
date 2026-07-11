@@ -9,6 +9,7 @@ members = [
     "crates/chi-gpu",
     "crates/chi-render",
     "crates/chi-planner",
+    "crates/chi-reference",
 ]
 
 [workspace.package]

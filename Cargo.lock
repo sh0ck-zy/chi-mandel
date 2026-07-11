@@ -774,6 +774,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "chi-reference"
+version = "0.1.0"
+dependencies = [
+ "chi-core",
+ "chi-numerics",
+ "rug",
+ "serde",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
 name = "chi-render"
 version = "0.1.0"
 dependencies = [

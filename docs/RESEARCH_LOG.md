@@ -214,3 +214,27 @@ Proceed to Milestone 5 (reference orbits).
 Next:
 High-precision center orbit, orbit cache keyed on coordinate+precision+
 iterations, f32/f64 GPU upload representation, orbit timing telemetry.
+
+---
+
+Date: 2026-07-11
+Commit: (milestone 5)
+
+Question:
+Can reference orbits be computed reproducibly, cached with airtight
+invalidation, and timed separately from rendering?
+
+Change:
+New chi-reference crate: compute_reference (high-precision Z_{n+1} =
+Z_n^2 + C with per-step f64 downcasts for upload, early stop if the
+reference escapes), ReferenceOrbit with f32 upload pairs, OrbitCache
+keyed on (coords, precision, iterations, formula version) with
+hit/miss counters, ReferenceTiming reported separately.
+
+Result:
+Orbit unit tests pass on analytically known orbits (0, -1 alternation,
+c=1 escape at n=3), reproducibility is bit-exact, every key component
+change invalidates, whitespace normalization avoids cache splits.
+
+Decision:
+Proceed to Milestone 6 (GPU perturbation shader).

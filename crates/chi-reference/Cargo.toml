@@ -1,0 +1,17 @@
+[package]
+name = "chi-reference"
+description = "High-precision reference orbits for Ç-Mandel: computation, cache, GPU upload representation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chi-core = { path = "../chi-core" }
+chi-numerics = { path = "../chi-numerics" }
+rug = { version = "1.30.0", default-features = false, features = ["float", "std"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tracing = "0.1"
+
+[lints]
+workspace = true
