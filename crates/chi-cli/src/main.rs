@@ -1,6 +1,5 @@
 //! Ç-Mandel command-line interface.
 
-mod colorize;
 mod render_cmd;
 
 use clap::{Parser, Subcommand};

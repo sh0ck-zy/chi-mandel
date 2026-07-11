@@ -1,8 +1,8 @@
 //! The `render` subcommand: direct CPU render to PNG plus optional
 //! scientific buffer export.
 
-use crate::colorize::colorize_rgb8;
 use chi_core::Viewport;
+use chi_render::colorize_rgb8;
 use std::fs::File;
 use std::io::BufWriter;
 use std::time::Instant;

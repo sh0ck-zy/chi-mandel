@@ -5,6 +5,8 @@
 
 pub mod escape;
 pub mod render;
+pub mod validate;
 
 pub use escape::{escape_time, ESCAPE_RADIUS_SQR};
 pub use render::render_direct_f64;
+pub use validate::{compare_sampled, MismatchReport};

@@ -4,7 +4,10 @@ members = [
     "crates/chi-core",
     "crates/chi-cpu",
     "crates/chi-cli",
-    "crates/chi-app", "crates/chi-numerics",
+    "crates/chi-app",
+    "crates/chi-numerics",
+    "crates/chi-gpu",
+    "crates/chi-render",
 ]
 
 [workspace.package]

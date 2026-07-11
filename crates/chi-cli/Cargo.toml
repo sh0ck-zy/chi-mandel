@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 chi-core = { path = "../chi-core" }
 chi-cpu = { path = "../chi-cpu" }
+chi-render = { path = "../chi-render" }
 clap = { version = "4", features = ["derive"] }
 png = "0.18"
 serde_json = "1"

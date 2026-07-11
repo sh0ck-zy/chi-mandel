@@ -64,3 +64,48 @@ Proceed to Milestone 2 (direct GPU renderer via wgpu/Metal).
 Next:
 GPU f32 escape iteration, egui display, pan/zoom, cancellation, sampled
 GPU-vs-CPU mismatch telemetry.
+
+---
+
+Date: 2026-07-11
+Commit: (milestone 2)
+
+Question:
+Can direct f32 GPU escape iteration deliver interactive navigation with
+measured (not assumed) agreement with the CPU f64 oracle?
+
+Hypothesis:
+One GPU thread per pixel with explicit status output meets interactive
+latency at 1080p-class resolutions, with small classification mismatch
+on shallow views and growing mismatch at depth (motivating perturbation).
+
+Change:
+Added chi-gpu (wgpu 30/Metal context, escape_time.wgsl compute pipeline,
+readback), chi-render (colorization split from CLI), sparse validation
+in chi-cpu (compare_sampled vs f64 oracle), and rewrote chi-app:
+background render worker with job coalescing, render generations for
+cancellation, pan/scroll/pinch zoom, mismatch overlay, telemetry panel.
+
+Benchmark:
+1150x890 @ 1000 iters full set: encode 0.75 ms, GPU+readback 38 ms,
+colorize 19 ms, validate 0.7 ms (1950 samples). Fixture tolerances:
+full-set-512 status mismatch 0.0001 (tol 0.02); seahorse-256 iter
+mismatch 0.0798 (tol 0.15), status mismatch 0.0000 (tol 0.08).
+
+Result:
+All workspace tests pass. GPU tests skip cleanly when no adapter exists.
+App verified visually: correct full-set render, live telemetry, M4 Pro
+Metal adapter selected.
+
+Interpretation:
+Direct f32 GPU is a valid interactive path for shallow views. The
+moderate-zoom iteration mismatch (8%) confirms f32's depth limit and
+motivates reference orbits + perturbation (Milestones 5-6). Colorize
+(19 ms CPU) is the next latency hotspot if interactivity degrades.
+
+Decision:
+Proceed to Milestone 3 (tile system and deterministic planner).
+
+Next:
+Tile grid, tile sampling/features, easy/difficult classification,
+planner V1 rules with inspectable reasons, planner overlay in app.

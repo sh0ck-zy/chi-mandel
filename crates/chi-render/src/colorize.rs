@@ -1,8 +1,7 @@
-//! Colorization of scientific fields for image export.
+//! Colorization of scientific fields for display and export.
 //!
-//! Deliberately separate from the scientific buffers (plan §9.2): color
-//! is presentation, not data. This module moves to `chi-render` when
-//! that crate exists.
+//! Color is presentation, not data (plan §9.2): these functions read the
+//! scientific buffers and never feed anything back into them.
 
 use chi_core::{PixelStatus, ScientificField};
 
@@ -16,15 +15,29 @@ use chi_core::{PixelStatus, ScientificField};
 pub fn colorize_rgb8(field: &ScientificField) -> Vec<u8> {
     let mut out = Vec::with_capacity(field.statuses.len() * 3);
     for i in 0..field.statuses.len() {
-        let rgb = match field.statuses[i] {
-            PixelStatus::Escaped => cosine_palette(f64::from(field.smooth[i])),
-            PixelStatus::InteriorCandidate => [0, 0, 0],
-            PixelStatus::Unresolved => [255, 0, 255],
-            PixelStatus::NumericalFailure => [255, 0, 0],
-        };
-        out.extend_from_slice(&rgb);
+        out.extend_from_slice(&pixel_rgb(field, i));
     }
     out
+}
+
+/// Same palette as [`colorize_rgb8`] but RGBA8 (alpha 255), matching
+/// texture upload formats.
+pub fn colorize_rgba8(field: &ScientificField) -> Vec<u8> {
+    let mut out = Vec::with_capacity(field.statuses.len() * 4);
+    for i in 0..field.statuses.len() {
+        out.extend_from_slice(&pixel_rgb(field, i));
+        out.push(255);
+    }
+    out
+}
+
+fn pixel_rgb(field: &ScientificField, i: usize) -> [u8; 3] {
+    match field.statuses[i] {
+        PixelStatus::Escaped => cosine_palette(f64::from(field.smooth[i])),
+        PixelStatus::InteriorCandidate => [0, 0, 0],
+        PixelStatus::Unresolved => [255, 0, 255],
+        PixelStatus::NumericalFailure => [255, 0, 0],
+    }
 }
 
 /// Inigo Quilez-style cosine palette driven by log-scaled smooth value.
@@ -87,5 +100,24 @@ mod tests {
         assert_eq!(&rgb[3..6], &[0, 0, 0]);
         assert_eq!(&rgb[6..9], &[255, 0, 255]);
         assert_eq!(&rgb[9..12], &[255, 0, 0]);
+    }
+
+    #[test]
+    fn rgba_matches_rgb_with_alpha() {
+        let mut field = ScientificField::new(2, 1, 10);
+        field.set(
+            0,
+            0,
+            PixelResult {
+                status: PixelStatus::Escaped,
+                iteration: 5,
+                smooth: 4.2,
+            },
+        );
+        let rgb = colorize_rgb8(&field);
+        let rgba = colorize_rgba8(&field);
+        assert_eq!(rgba.len(), 8);
+        assert_eq!(&rgba[0..3], &rgb[0..3]);
+        assert_eq!(rgba[3], 255);
     }
 }

@@ -16,7 +16,7 @@ pub use viewport::{ResolvedViewport, Viewport, ViewportError};
 pub const MOTTO: &str = "Never compute more Mandelbrot than the observation requires.";
 
 /// The milestone currently being implemented, per `PROJECT_PLAN.md`.
-pub const CURRENT_MILESTONE: &str = "Milestone 1: correct CPU renderer";
+pub const CURRENT_MILESTONE: &str = "Milestone 2: direct GPU renderer";
 
 #[cfg(test)]
 mod tests {

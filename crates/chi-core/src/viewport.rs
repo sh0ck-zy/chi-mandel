@@ -111,6 +111,38 @@ impl Viewport {
 }
 
 impl ResolvedViewport {
+    /// Build directly from `f64` center/width, for live interactive state
+    /// (pan/zoom) that has not been persisted. Persisted viewports must
+    /// go through [`Viewport`] decimal strings instead.
+    pub fn from_center_f64(
+        center_re: f64,
+        center_im: f64,
+        width: f64,
+        pixel_width: u32,
+        pixel_height: u32,
+    ) -> Result<Self, ViewportError> {
+        if pixel_width == 0 || pixel_height == 0 {
+            return Err(ViewportError::ZeroPixels {
+                width: pixel_width,
+                height: pixel_height,
+            });
+        }
+        if !(width > 0.0 && width.is_finite()) {
+            return Err(ViewportError::NonPositiveWidth(width));
+        }
+        let height = width * f64::from(pixel_height) / f64::from(pixel_width);
+        Ok(Self {
+            center_re,
+            center_im,
+            width,
+            height,
+            dx: width / f64::from(pixel_width),
+            dy: height / f64::from(pixel_height),
+            pixel_width,
+            pixel_height,
+        })
+    }
+
     /// Complex coordinate of the center of pixel `(px, py)`.
     ///
     /// Row 0 is the top of the image and maps to the largest imaginary

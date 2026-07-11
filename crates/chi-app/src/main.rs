@@ -1,11 +1,15 @@
 //! Ç-Mandel desktop research UI.
 //!
-//! Milestone 0 shows the project title, motto, current milestone, and a
-//! placeholder viewport. No Mandelbrot mathematics yet.
+//! Milestone 2: interactive GPU-rendered navigation with pan/zoom,
+//! render-generation cancellation, sampled GPU-vs-CPU mismatch
+//! telemetry, and a diagnostic mismatch overlay.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod worker;
+
 use eframe::egui;
+use worker::{RenderJob, RenderOutcome, RenderWorker};
 
 fn main() -> eframe::Result {
     tracing_subscriber::fmt()
@@ -18,46 +22,284 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Ç-Mandel")
-            .with_inner_size([1024.0, 768.0]),
+            .with_inner_size([1440.0, 900.0]),
         ..Default::default()
     };
 
     eframe::run_native(
         "Ç-Mandel",
         options,
-        Box::new(|_cc| Ok(Box::new(ChiApp::default()))),
+        Box::new(|_cc| Ok(Box::new(ChiApp::new()))),
     )
 }
 
-#[derive(Default)]
-struct ChiApp {}
+struct Telemetry {
+    encode_ms: f64,
+    execute_readback_ms: f64,
+    colorize_ms: f64,
+    validate_ms: f64,
+    samples: u32,
+    status_mismatch_rate: f64,
+    iteration_mismatch_rate: f64,
+    stale_dropped: u64,
+}
+
+struct ChiApp {
+    worker: Result<RenderWorker, String>,
+    // Live navigation state in f64; valid for the shallow/moderate zooms
+    // this milestone supports. Deep-zoom persistence stays decimal-string.
+    center_re: f64,
+    center_im: f64,
+    width: f64,
+    max_iterations: u32,
+    show_mismatch_overlay: bool,
+    generation: u64,
+    render_pixels: (u32, u32),
+    texture: Option<egui::TextureHandle>,
+    texture_generation: u64,
+    mismatch_points: Vec<(u32, u32)>,
+    telemetry: Option<Telemetry>,
+    adapter: String,
+}
+
+impl ChiApp {
+    fn new() -> Self {
+        let worker = RenderWorker::spawn().map_err(|e| e.to_string());
+        let adapter = worker
+            .as_ref()
+            .map(|w| w.adapter_name.clone())
+            .unwrap_or_else(|_| "unavailable".to_owned());
+        Self {
+            worker,
+            center_re: -0.5,
+            center_im: 0.0,
+            width: 3.5,
+            max_iterations: 1000,
+            show_mismatch_overlay: false,
+            generation: 0,
+            render_pixels: (0, 0),
+            texture: None,
+            texture_generation: 0,
+            mismatch_points: Vec::new(),
+            telemetry: None,
+            adapter,
+        }
+    }
+
+    fn request_render(&mut self, ctx: &egui::Context, pixels: (u32, u32)) {
+        let Ok(worker) = &self.worker else { return };
+        self.generation += 1;
+        self.render_pixels = pixels;
+        worker.submit(RenderJob {
+            generation: self.generation,
+            center_re: self.center_re,
+            center_im: self.center_im,
+            width: self.width,
+            pixel_width: pixels.0,
+            pixel_height: pixels.1,
+            max_iterations: self.max_iterations,
+            egui_ctx: ctx.clone(),
+        });
+    }
+
+    fn apply_outcome(&mut self, ctx: &egui::Context, outcome: RenderOutcome) {
+        // Cancellation policy: a result older than the newest request is
+        // stale and must never overwrite a newer viewport (plan §9.4).
+        if outcome.generation < self.generation {
+            if let Some(t) = &mut self.telemetry {
+                t.stale_dropped += 1;
+            }
+            return;
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [outcome.pixel_width as usize, outcome.pixel_height as usize],
+            &outcome.rgba,
+        );
+        match &mut self.texture {
+            Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+            None => {
+                self.texture =
+                    Some(ctx.load_texture("mandelbrot", image, egui::TextureOptions::LINEAR));
+            }
+        }
+        self.texture_generation = outcome.generation;
+        self.mismatch_points = outcome.mismatch_points;
+        let stale_dropped = self.telemetry.as_ref().map_or(0, |t| t.stale_dropped);
+        self.telemetry = Some(Telemetry {
+            encode_ms: outcome.encode_ms,
+            execute_readback_ms: outcome.execute_readback_ms,
+            colorize_ms: outcome.colorize_ms,
+            validate_ms: outcome.validate_ms,
+            samples: outcome.samples,
+            status_mismatch_rate: outcome.status_mismatch_rate,
+            iteration_mismatch_rate: outcome.iteration_mismatch_rate,
+            stale_dropped,
+        });
+    }
+}
 
 impl eframe::App for ChiApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.heading("Ç-Mandel");
-            ui.label(chi_core::MOTTO);
-            ui.label(chi_core::CURRENT_MILESTONE);
-        });
+        // Drain any completed renders first.
+        let outcomes: Vec<RenderOutcome> = match &self.worker {
+            Ok(worker) => worker.try_results(),
+            Err(_) => Vec::new(),
+        };
+        for outcome in outcomes {
+            self.apply_outcome(ctx, outcome);
+        }
+
+        egui::SidePanel::right("telemetry")
+            .default_width(280.0)
+            .show(ctx, |ui| {
+                ui.heading("Ç-Mandel");
+                ui.label(chi_core::MOTTO);
+                ui.label(chi_core::CURRENT_MILESTONE);
+                ui.separator();
+
+                ui.label(format!("GPU: {}", self.adapter));
+                if let Err(err) = &self.worker {
+                    ui.colored_label(egui::Color32::RED, format!("GPU unavailable: {err}"));
+                }
+                ui.separator();
+
+                ui.label("Viewport");
+                ui.monospace(format!("re {:+.15}", self.center_re));
+                ui.monospace(format!("im {:+.15}", self.center_im));
+                ui.monospace(format!("w  {:.3e}", self.width));
+                ui.monospace(format!("zoom 10^{:.2}", (3.5 / self.width).log10()));
+
+                let mut changed = false;
+                ui.separator();
+                ui.label("Max iterations");
+                changed |= ui
+                    .add(egui::Slider::new(&mut self.max_iterations, 100..=20000).logarithmic(true))
+                    .changed();
+                ui.checkbox(&mut self.show_mismatch_overlay, "Mismatch overlay");
+                if ui.button("Reset view").clicked() {
+                    self.center_re = -0.5;
+                    self.center_im = 0.0;
+                    self.width = 3.5;
+                    changed = true;
+                }
+                if changed {
+                    self.request_render(ctx, self.render_pixels);
+                }
+
+                ui.separator();
+                ui.label("Telemetry");
+                if let Some(t) = &self.telemetry {
+                    ui.monospace(format!("encode      {:7.2} ms", t.encode_ms));
+                    ui.monospace(format!("gpu+readbk  {:7.2} ms", t.execute_readback_ms));
+                    ui.monospace(format!("colorize    {:7.2} ms", t.colorize_ms));
+                    ui.monospace(format!("validate    {:7.2} ms", t.validate_ms));
+                    ui.monospace(format!("samples     {:7}", t.samples));
+                    ui.monospace(format!("status mism {:7.4}", t.status_mismatch_rate));
+                    ui.monospace(format!("iter mism   {:7.4}", t.iteration_mismatch_rate));
+                    ui.monospace(format!("stale drop  {:7}", t.stale_dropped));
+                }
+                ui.monospace(format!("generation  {:7}", self.generation));
+                if self.texture_generation < self.generation {
+                    ui.spinner();
+                }
+            });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            let (rect, _response) =
-                ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+            let size = ui.available_size();
+            let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+
+            let pixels = (
+                (rect.width() * ctx.pixels_per_point()).round() as u32,
+                (rect.height() * ctx.pixels_per_point()).round() as u32,
+            );
+            if pixels.0 == 0 || pixels.1 == 0 {
+                return;
+            }
+
+            // First frame, or panel resized: request at the new size.
+            if self.render_pixels != pixels {
+                self.request_render(ctx, pixels);
+            }
+
+            let mut changed = false;
+            // Complex units per screen point at display scale.
+            let units_per_point = self.width / f64::from(rect.width());
+
+            if response.dragged() {
+                let delta = response.drag_delta();
+                if delta != egui::Vec2::ZERO {
+                    self.center_re -= f64::from(delta.x) * units_per_point;
+                    self.center_im += f64::from(delta.y) * units_per_point;
+                    changed = true;
+                }
+            }
+
+            if let Some(pointer) = response.hover_pos() {
+                let (scroll, zoom_gesture) =
+                    ui.input(|i| (i.raw_scroll_delta.y, f64::from(i.zoom_delta())));
+                let mut factor = 1.0 / zoom_gesture;
+                if scroll != 0.0 {
+                    factor *= (0.9985_f64).powf(f64::from(scroll));
+                }
+                if (factor - 1.0).abs() > 1e-9 {
+                    // Keep the complex point under the cursor fixed.
+                    let frac_x = f64::from(pointer.x - rect.min.x) / f64::from(rect.width());
+                    let frac_y = f64::from(pointer.y - rect.min.y) / f64::from(rect.height());
+                    let height = self.width * f64::from(rect.height()) / f64::from(rect.width());
+                    let cursor_re = self.center_re + (frac_x - 0.5) * self.width;
+                    let cursor_im = self.center_im - (frac_y - 0.5) * height;
+                    self.width *= factor;
+                    let new_height = height * factor;
+                    self.center_re = cursor_re - (frac_x - 0.5) * self.width;
+                    self.center_im = cursor_im + (frac_y - 0.5) * new_height;
+                    changed = true;
+                }
+            }
+
+            if changed {
+                self.request_render(ctx, pixels);
+            }
+
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, egui::Color32::from_gray(24));
-            painter.rect_stroke(
-                rect.shrink(8.0),
-                4.0,
-                egui::Stroke::new(1.0_f32, egui::Color32::from_gray(96)),
-                egui::StrokeKind::Inside,
-            );
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Viewport placeholder — rendering arrives in Milestone 1 (CPU) and Milestone 2 (GPU).",
-                egui::FontId::proportional(16.0),
-                egui::Color32::from_gray(180),
-            );
+            match &self.texture {
+                Some(texture) => {
+                    painter.image(
+                        texture.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
+                None => {
+                    painter.rect_filled(rect, 0.0, egui::Color32::from_gray(24));
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        if self.worker.is_ok() {
+                            "rendering..."
+                        } else {
+                            "GPU unavailable"
+                        },
+                        egui::FontId::proportional(16.0),
+                        egui::Color32::from_gray(180),
+                    );
+                }
+            }
+
+            if self.show_mismatch_overlay && !self.mismatch_points.is_empty() {
+                let (pw, ph) = self.render_pixels;
+                if pw > 0 && ph > 0 {
+                    for &(px, py) in &self.mismatch_points {
+                        let x = rect.min.x + rect.width() * (px as f32 + 0.5) / pw as f32;
+                        let y = rect.min.y + rect.height() * (py as f32 + 0.5) / ph as f32;
+                        painter.circle_stroke(
+                            egui::pos2(x, y),
+                            3.0,
+                            egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                        );
+                    }
+                }
+            }
         });
     }
 }

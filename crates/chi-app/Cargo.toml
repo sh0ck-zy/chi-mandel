@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 chi-core = { path = "../chi-core" }
+chi-cpu = { path = "../chi-cpu" }
+chi-gpu = { path = "../chi-gpu" }
+chi-render = { path = "../chi-render" }
 eframe = "0.32"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
