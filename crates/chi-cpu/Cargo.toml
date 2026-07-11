@@ -1,0 +1,14 @@
+[package]
+name = "chi-cpu"
+description = "CPU compute backends for Ç-Mandel: direct f64 baseline, arbitrary-precision oracle, sparse validation, fallback."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chi-core = { path = "../chi-core" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[lints]
+workspace = true

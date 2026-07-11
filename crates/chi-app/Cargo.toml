@@ -1,0 +1,19 @@
+[package]
+name = "chi-app"
+description = "Desktop research UI for Ç-Mandel."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "chi-app"
+path = "src/main.rs"
+
+[dependencies]
+chi-core = { path = "../chi-core" }
+eframe = "0.32"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true

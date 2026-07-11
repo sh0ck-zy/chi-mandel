@@ -1,0 +1,20 @@
+[package]
+name = "chi-cli"
+description = "Command-line interface for Ç-Mandel: render, benchmark, inspect-plan."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "chi-cli"
+path = "src/main.rs"
+
+[dependencies]
+chi-core = { path = "../chi-core" }
+chi-cpu = { path = "../chi-cpu" }
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true

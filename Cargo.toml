@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/chi-core",
+    "crates/chi-cpu",
+    "crates/chi-cli",
+    "crates/chi-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/joao/chi-mandel"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[profile.release]
+debug = true
