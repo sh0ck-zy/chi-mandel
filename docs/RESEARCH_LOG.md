@@ -391,3 +391,44 @@ Decision:
 Definition of done items 1-13 (§20) are now satisfied. Record release
 notes; remaining plan milestones (10-12: cost model, learned planner,
 release packaging) proceed beyond the first research result.
+
+---
+
+Date: 2026-07-11
+Commit: (v0.1.0)
+
+First research release.
+
+Definition of done (plan §20), verified on Apple M4 Pro:
+ 1. app runs locally — yes (window verified, Metal adapter).
+ 2. shallow zooms render interactively on GPU — yes (~2 ms/frame direct).
+ 3. CPU f64 baseline — yes (chi-cpu).
+ 4. CPU arbitrary-precision oracle — yes (rug/MPFR, convergence-checked).
+ 5. deep coordinates persist without f64 loss — yes (decimal strings,
+    40-digit round-trip test).
+ 6. high-precision reference orbit — yes (chi-reference, cached).
+ 7. GPU perturbation renders curated deep cases — yes (oracle-exact at
+    width 1e-14).
+ 8. unstable pixels marked and refined or safely fall back — yes
+    (glitch status, bounded retry chain, pixel repair).
+ 9. deterministic planner selects >= 3 strategies — yes (test-enforced).
+10. diagnostic overlays expose every tile decision — yes (strategy
+    overlay + tile inspector with reasons).
+11. benchmark suite compares fixed and adaptive — yes (chi-bench A-E).
+12. JSON and CSV export — yes.
+13. experiment report states H1-H4 status — yes
+    (reports/experiment-v1.md: partially supported; G1-G3 met, G4 not).
+
+Verification: cargo fmt --check clean; clippy -D warnings clean;
+81 tests pass in release mode; CLI and app launch.
+
+Known limitations (public): navigation-class benchmarks absent; cache
+reuses exact re-observations only; ablations pending; the fixed
+perturbation baseline is in-repo, not an external reference renderer;
+no video demo yet. Milestones 10-12 (cost model, learned planner,
+release packaging beyond the tag) remain future work per plan.
+
+Next-step decision (per Milestone 12): pursue planner-overhead
+reduction and the cost model (M10) before any native Metal port or
+generalized fractals — the measured bottleneck is conditioning cost,
+not backend overhead.
