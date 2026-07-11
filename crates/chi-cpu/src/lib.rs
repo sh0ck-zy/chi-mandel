@@ -1,16 +1,10 @@
 //! CPU compute backends for Ç-Mandel.
 //!
-//! This crate will own the direct `f64` baseline renderer, the
-//! arbitrary-precision oracle, sparse validation, and CPU fallback.
-//!
-//! Milestone 0 intentionally contains no Mandelbrot mathematics.
+//! Owns the direct `f64` baseline renderer. The arbitrary-precision
+//! oracle, sparse validation, and CPU fallback arrive in Milestone 4.
 
-pub use chi_core::MOTTO;
+pub mod escape;
+pub mod render;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn links_against_core() {
-        assert!(!super::MOTTO.is_empty());
-    }
-}
+pub use escape::{escape_time, ESCAPE_RADIUS_SQR};
+pub use render::render_direct_f64;

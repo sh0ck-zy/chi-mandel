@@ -7,8 +7,16 @@ license.workspace = true
 
 [dependencies]
 chi-core = { path = "../chi-core" }
+chi-numerics = { path = "../chi-numerics" }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+
+[dev-dependencies]
+criterion = "0.7"
+
+[[bench]]
+name = "render_bench"
+harness = false
 
 [lints]
 workspace = true

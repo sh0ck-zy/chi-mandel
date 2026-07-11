@@ -3,14 +3,20 @@
 //! This crate owns viewport, render request, tile identifiers, pixel
 //! results, quality targets, and error states. It must not depend on the
 //! UI, on wgpu, or on arbitrary-precision implementation details.
-//!
-//! Milestone 0 intentionally contains no Mandelbrot mathematics.
+
+pub mod field;
+pub mod request;
+pub mod viewport;
+
+pub use field::{PixelResult, PixelStatus, ScientificField};
+pub use request::{IterationPolicy, QualityTarget, RenderMode, RenderRequest};
+pub use viewport::{ResolvedViewport, Viewport, ViewportError};
 
 /// The project motto, displayed by every user-facing surface.
 pub const MOTTO: &str = "Never compute more Mandelbrot than the observation requires.";
 
 /// The milestone currently being implemented, per `PROJECT_PLAN.md`.
-pub const CURRENT_MILESTONE: &str = "Milestone 0: repository and setup";
+pub const CURRENT_MILESTONE: &str = "Milestone 1: correct CPU renderer";
 
 #[cfg(test)]
 mod tests {
