@@ -66,9 +66,14 @@ pub struct ExecutionTelemetry {
     pub reference_orbits: u32,
     pub orbit_cache_hits: u32,
     pub perturbation_validation_ms: f64,
-    /// Perturbation tiles that failed big-oracle validation and were
-    /// recomputed at full precision.
+    /// Perturbation tiles that entered the bounded retry chain.
     pub perturbation_fallbacks: u32,
+    /// Local (tile-center) reference orbits computed during retries.
+    pub local_reference_orbits: u32,
+    /// Retries that escalated to doubled precision.
+    pub precision_increases: u32,
+    /// Individual glitched pixels repaired with the big oracle.
+    pub pixel_repairs: u32,
     /// Classified tiles whose validation samples disagreed and were
     /// recomputed with the CPU f64 fallback.
     pub classify_fallbacks: u32,
@@ -329,6 +334,10 @@ impl PlanExecutor {
         };
 
         let bounds: Vec<TileBounds> = tiles.iter().map(|t| t.bounds).collect();
+        let center_pixel = (
+            viewport.pixel_width as f32 / 2.0,
+            viewport.pixel_height as f32 / 2.0,
+        );
         let gpu_ok = match gpu {
             Some(context) => match chi_gpu::render_tiles_perturbation(
                 context,
@@ -337,6 +346,7 @@ impl PlanExecutor {
                 &orbit.as_f32_pairs(),
                 orbit.escaped_at.is_some(),
                 plan.max_iterations,
+                center_pixel,
                 field,
             ) {
                 Ok(ms) => {
@@ -361,18 +371,153 @@ impl PlanExecutor {
             return;
         }
 
-        // Validation fallback: a few big-oracle samples per tile; any
-        // disagreement or glitched sample recomputes the whole tile at
-        // full precision. Predictions never ship unchecked.
+        // Bounded retry chain per suspect tile (Milestone 7): local
+        // reference orbit, then increased precision, then exhaustive
+        // arbitrary precision. Predictions never ship unchecked, and
+        // the loop cannot recurse: each attempt is strictly stronger
+        // and the chain has a fixed length.
         let vstart = Instant::now();
         for tile_plan in tiles {
-            if !self.perturbation_holds(persisted, tile_plan, precision_bits, field) {
-                render_tile_cpu_big(field, persisted, tile_plan, precision_bits);
-                telemetry.big_pixel_evals += tile_plan.bounds.pixel_count();
-                telemetry.perturbation_fallbacks += 1;
+            let unresolved = count_unresolved(field, &tile_plan.bounds);
+            let suspect = unresolved > 0
+                || !self.perturbation_holds(persisted, tile_plan, precision_bits, field);
+            if !suspect {
+                continue;
             }
+            self.retry_tile(
+                gpu,
+                viewport,
+                persisted,
+                tile_plan,
+                precision_bits,
+                field,
+                telemetry,
+            );
         }
         telemetry.perturbation_validation_ms += vstart.elapsed().as_secs_f64() * 1e3;
+    }
+
+    /// Bounded fallback chain for one suspect perturbation tile:
+    ///
+    /// 1. local reference orbit at the tile center, same precision;
+    /// 2. local reference orbit at doubled precision;
+    /// 3. per-pixel arbitrary precision (terminal — cannot fail to
+    ///    produce an explicit status).
+    ///
+    /// After each perturbation attempt, residual glitched pixels are
+    /// repaired individually with the big oracle when few, otherwise
+    /// the chain continues. No attempt repeats: termination is by
+    /// construction.
+    #[allow(clippy::too_many_arguments)]
+    fn retry_tile(
+        &mut self,
+        gpu: Option<&GpuContext>,
+        viewport: &ResolvedViewport,
+        persisted: &chi_core::Viewport,
+        tile_plan: &TilePlan,
+        precision_bits: u32,
+        field: &mut ScientificField,
+        telemetry: &mut ExecutionTelemetry,
+    ) {
+        telemetry.perturbation_fallbacks += 1;
+        let bounds = tile_plan.bounds;
+        let max_pixel_repairs = (bounds.pixel_count() / 20).max(16);
+
+        for (attempt, bits) in [(1u32, precision_bits), (2, precision_bits * 2)] {
+            let Some(context) = gpu else { break };
+            // Local reference at the tile's center pixel.
+            let cx = bounds.pixel_x + bounds.width / 2;
+            let cy = bounds.pixel_y + bounds.height / 2;
+            let Ok(center) = chi_cpu::big_pixel_center(persisted, cx, cy, bits) else {
+                break;
+            };
+            let key = chi_reference::OrbitKey::new(
+                &center.re.to_string(),
+                &center.im.to_string(),
+                bits,
+                tile_plan.max_iterations,
+            );
+            let orbit = match self.orbit_cache.get_or_compute(&key) {
+                Ok((orbit, timing)) => {
+                    if let Some(t) = timing {
+                        telemetry.reference_ms += t.compute_ms;
+                        telemetry.local_reference_orbits += 1;
+                    } else {
+                        telemetry.orbit_cache_hits += 1;
+                    }
+                    orbit
+                }
+                Err(_) => break,
+            };
+            if attempt == 2 {
+                telemetry.precision_increases += 1;
+            }
+
+            let ok = chi_gpu::render_tiles_perturbation(
+                context,
+                viewport,
+                &[bounds],
+                &orbit.as_f32_pairs(),
+                orbit.escaped_at.is_some(),
+                tile_plan.max_iterations,
+                (cx as f32 + 0.5, cy as f32 + 0.5),
+                field,
+            )
+            .map(|ms| telemetry.gpu_ms += ms)
+            .is_ok();
+            if !ok {
+                break;
+            }
+
+            let unresolved = count_unresolved(field, &bounds);
+            if u64::from(unresolved) <= max_pixel_repairs
+                && self.perturbation_holds(persisted, tile_plan, bits, field)
+            {
+                if unresolved > 0 {
+                    self.repair_unresolved_pixels(persisted, tile_plan, bits, field, telemetry);
+                }
+                return;
+            }
+        }
+
+        // Terminal fallback: exhaustive arbitrary precision.
+        let start = Instant::now();
+        render_tile_cpu_big(field, persisted, tile_plan, precision_bits * 2);
+        telemetry.big_pixel_evals += bounds.pixel_count();
+        telemetry.cpu_big_ms += start.elapsed().as_secs_f64() * 1e3;
+    }
+
+    /// Recompute each remaining unresolved pixel of a tile with the big
+    /// oracle. Terminal per pixel: the result is an explicit status.
+    fn repair_unresolved_pixels(
+        &mut self,
+        persisted: &chi_core::Viewport,
+        tile_plan: &TilePlan,
+        precision_bits: u32,
+        field: &mut ScientificField,
+        telemetry: &mut ExecutionTelemetry,
+    ) {
+        let bounds = &tile_plan.bounds;
+        for ly in 0..bounds.height {
+            for lx in 0..bounds.width {
+                let px = bounds.pixel_x + lx;
+                let py = bounds.pixel_y + ly;
+                if field.get(px, py).status != PixelStatus::Unresolved {
+                    continue;
+                }
+                let result = match chi_cpu::big_pixel_center(persisted, px, py, precision_bits) {
+                    Ok(c) => chi_cpu::escape_time_big(&c, tile_plan.max_iterations),
+                    Err(_) => chi_core::PixelResult {
+                        status: PixelStatus::NumericalFailure,
+                        iteration: 0,
+                        smooth: 0.0,
+                    },
+                };
+                field.set(px, py, result);
+                telemetry.big_pixel_evals += 1;
+                telemetry.pixel_repairs += 1;
+            }
+        }
     }
 
     /// Big-oracle spot check of a perturbation-rendered tile.
@@ -446,6 +591,19 @@ impl PlanExecutor {
                 .or_insert_with(|| extract_tile(field, &tile_plan.bounds));
         }
     }
+}
+
+fn count_unresolved(field: &ScientificField, bounds: &TileBounds) -> u32 {
+    let mut count = 0;
+    for ly in 0..bounds.height {
+        for lx in 0..bounds.width {
+            if field.get(bounds.pixel_x + lx, bounds.pixel_y + ly).status == PixelStatus::Unresolved
+            {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 fn fill_tile(field: &mut ScientificField, bounds: &TileBounds, status: PixelStatus, iter: u32) {
@@ -675,6 +833,67 @@ mod tests {
         assert!(telemetry2.cache_hits > 0);
         assert_eq!(telemetry2.reference_orbits, 0);
         assert_eq!(field, field2);
+    }
+
+    #[test]
+    fn glitched_pixels_are_repaired_to_explicit_states() {
+        let persisted = chi_core::Viewport {
+            center_re: "-0.235125".into(),
+            center_im: "0.827215".into(),
+            width: "0.00000000000001".into(),
+            pixel_width: 32,
+            pixel_height: 32,
+        };
+        let plan_tile = TilePlan {
+            tile: chi_core::TileId {
+                level: 0,
+                x: 0,
+                y: 0,
+            },
+            bounds: TileBounds {
+                pixel_x: 0,
+                pixel_y: 0,
+                width: 32,
+                height: 32,
+            },
+            strategy: ComputeStrategy::GpuPerturbation {
+                reference_id: chi_core::ReferenceId(0),
+                numeric_mode: chi_core::DeltaNumericMode::F32,
+            },
+            max_iterations: 1000,
+            refinement_level: 0,
+            expected_error: chi_core::ErrorEstimate::unknown(chi_core::ConfidenceLevel::Heuristic),
+            reason: chi_core::PlannerReason {
+                code: chi_core::ReasonCode::DeepZoomBigFloat,
+                detail: "test".into(),
+            },
+        };
+
+        // Simulate a perturbation output with glitched pixels.
+        let mut field = ScientificField::new(32, 32, 1000);
+        let mut telemetry = ExecutionTelemetry::default();
+        let mut executor = PlanExecutor::new();
+        executor.repair_unresolved_pixels(&persisted, &plan_tile, 128, &mut field, &mut telemetry);
+
+        // Every pixel must end in an explicit terminal state.
+        assert_eq!(field.status_fraction(PixelStatus::Unresolved), 0.0);
+        assert_eq!(telemetry.pixel_repairs, 32 * 32);
+        assert_eq!(telemetry.big_pixel_evals, 32 * 32);
+        // The oracle classifies; nothing may remain in a limbo state.
+        for py in 0..32 {
+            for px in 0..32 {
+                let s = field.get(px, py).status;
+                assert!(
+                    matches!(
+                        s,
+                        PixelStatus::Escaped
+                            | PixelStatus::InteriorCandidate
+                            | PixelStatus::NumericalFailure
+                    ),
+                    "pixel ({px},{py}) ended {s:?}"
+                );
+            }
+        }
     }
 
     #[test]

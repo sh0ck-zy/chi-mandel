@@ -39,6 +39,7 @@ struct PixelOut {
 ///
 /// Glitched pixels come back `Unresolved` and must be handled by the
 /// caller's fallback policy — they are never silently colorized.
+#[allow(clippy::too_many_arguments)]
 pub fn render_tiles_perturbation(
     gpu: &GpuContext,
     viewport: &ResolvedViewport,
@@ -46,6 +47,7 @@ pub fn render_tiles_perturbation(
     orbit_f32: &[[f32; 2]],
     reference_escaped: bool,
     max_iterations: u32,
+    reference_pixel: (f32, f32),
     into: &mut ScientificField,
 ) -> Result<f64, GpuError> {
     if tiles.is_empty() {
@@ -66,8 +68,8 @@ pub fn render_tiles_perturbation(
     let mut params_bytes = vec![0u8; tiles.len() * PARAMS_STRIDE];
     for (i, bounds) in tiles.iter().enumerate() {
         let p = TileParams {
-            ref_px: viewport.pixel_width as f32 / 2.0,
-            ref_py: viewport.pixel_height as f32 / 2.0,
+            ref_px: reference_pixel.0,
+            ref_py: reference_pixel.1,
             dx: viewport.dx as f32,
             dy: viewport.dy as f32,
             frame_width: viewport.pixel_width,

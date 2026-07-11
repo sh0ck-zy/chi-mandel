@@ -68,6 +68,7 @@ fn run_case(gpu: &GpuContext, case: &DeepCase) {
         &orbit.as_f32_pairs(),
         orbit.escaped_at.is_some(),
         case.max_iterations,
+        (n as f32 / 2.0, n as f32 / 2.0),
         &mut field,
     )
     .expect("perturbation renders");

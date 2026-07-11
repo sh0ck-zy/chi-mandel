@@ -283,3 +283,33 @@ per-pixel high-precision work at ~2 orders of magnitude lower cost.
 
 Decision:
 Proceed to Milestone 7 (replanning and bounded fallback).
+
+---
+
+Date: 2026-07-11
+Commit: (milestone 7)
+
+Question:
+Can every suspect perturbation tile terminate in an explicit state
+through a bounded fallback chain?
+
+Change:
+Executor retry chain per suspect tile (validation failure or any
+glitched pixel): (1) local reference orbit at the tile center at the
+same precision, (2) local reference at doubled precision, (3) terminal
+per-pixel arbitrary precision. Residual glitched pixels after a
+successful attempt are repaired individually with the big oracle when
+few. render_tiles_perturbation gained an explicit reference-pixel
+parameter so local orbits anchor correctly. Telemetry now counts
+perturbation_fallbacks, local_reference_orbits, precision_increases,
+pixel_repairs.
+
+Result:
+No attempt repeats and the chain has fixed length: termination by
+construction (no infinite loops). Unit test drives the repair path over
+a fully-unresolved tile: all 1024 pixels end Escaped /
+InteriorCandidate / NumericalFailure, none remain Unresolved. Deep
+frame tests: zero unresolved, zero failures, cache reuse intact.
+
+Decision:
+Proceed to Milestone 8 (benchmark framework).
