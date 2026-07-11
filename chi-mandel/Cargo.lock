@@ -834,6 +834,8 @@ dependencies = [
  "chi-planner",
  "chi-reference",
  "chi-telemetry",
+ "criterion",
+ "rayon",
  "serde",
  "tracing",
 ]

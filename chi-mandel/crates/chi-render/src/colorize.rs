@@ -29,12 +29,16 @@ pub fn colorize_rgba8(field: &ScientificField) -> Vec<u8> {
 }
 
 /// Colorize into a persistent buffer, reporting allocation and palette
-/// time separately (v0.2 WP1). Reusing `out` across frames makes
-/// `alloc_ms` zero after the first frame.
+/// time separately (v0.2 WP1/WP3). Reusing `out` across frames makes
+/// `alloc_ms` zero after the first frame; palette math runs in
+/// parallel over rows (WP3 optimized CPU fallback — the scientific
+/// buffers are never touched and no GPU readback is added).
 pub fn colorize_rgba8_into(
     field: &ScientificField,
     out: &mut Vec<u8>,
 ) -> chi_telemetry::ColorizeTiming {
+    use rayon::prelude::*;
+
     let mut timing = chi_telemetry::ColorizeTiming::default();
     let needed = field.statuses.len() * 4;
 
@@ -45,11 +49,19 @@ pub fn colorize_rgba8_into(
     }
 
     let palette_start = std::time::Instant::now();
-    for i in 0..field.statuses.len() {
-        let rgb = pixel_rgb(field, i);
-        out[i * 4..i * 4 + 3].copy_from_slice(&rgb);
-        out[i * 4 + 3] = 255;
-    }
+    let row_bytes = field.width as usize * 4;
+    out.par_chunks_mut(row_bytes)
+        .enumerate()
+        .for_each(|(row, chunk)| {
+            let base = row * field.width as usize;
+            for (col, pixel) in chunk.chunks_exact_mut(4).enumerate() {
+                let rgb = pixel_rgb(field, base + col);
+                pixel[0] = rgb[0];
+                pixel[1] = rgb[1];
+                pixel[2] = rgb[2];
+                pixel[3] = 255;
+            }
+        });
     timing.palette_ms = palette_start.elapsed().as_secs_f64() * 1e3;
     timing
 }
