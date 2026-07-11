@@ -38,6 +38,18 @@ pub struct DirectGpuTiming {
     pub execute_readback_ms: f64,
 }
 
+impl DirectGpuTiming {
+    pub fn phases(&self) -> chi_telemetry::GpuPhaseTiming {
+        chi_telemetry::GpuPhaseTiming {
+            encode_ms: self.encode_ms,
+            wait_ms: self.execute_readback_ms,
+            readback_ms: 0.0,
+            dispatches: 1,
+            batches: 1,
+        }
+    }
+}
+
 /// Render the viewport with direct f32 escape iteration on the GPU.
 ///
 /// The scientific buffers are read back to the CPU. f32 precision limits

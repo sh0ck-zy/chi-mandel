@@ -12,6 +12,7 @@ pollster = "0.4"
 thiserror = "2"
 tracing = "0.1"
 wgpu = "30"
+chi-telemetry = { version = "0.1.0", path = "../chi-telemetry" }
 
 [dev-dependencies]
 chi-cpu = { path = "../chi-cpu" }

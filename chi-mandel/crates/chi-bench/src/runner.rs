@@ -163,7 +163,7 @@ fn run_once(
                 width: resolved.pixel_width,
                 height: resolved.pixel_height,
             }];
-            timing.gpu = chi_gpu::render_tiles_perturbation(
+            let gpu_phases = chi_gpu::render_tiles_perturbation(
                 gpu,
                 &resolved,
                 &tiles,
@@ -176,6 +176,7 @@ fn run_once(
                 ),
                 &mut field,
             )?;
+            timing.gpu = gpu_phases.total_ms();
             work.estimated_memory_bytes = orbit.orbit.len() as u64 * 16;
             field
         }

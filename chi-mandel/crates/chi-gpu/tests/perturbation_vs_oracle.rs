@@ -61,7 +61,7 @@ fn run_case(gpu: &GpuContext, case: &DeepCase) {
         height: n,
     }];
     let pert_start = Instant::now();
-    let gpu_ms = chi_gpu::render_tiles_perturbation(
+    let gpu_phases = chi_gpu::render_tiles_perturbation(
         gpu,
         &resolved,
         &tiles,
@@ -72,6 +72,7 @@ fn run_case(gpu: &GpuContext, case: &DeepCase) {
         &mut field,
     )
     .expect("perturbation renders");
+    let gpu_ms = gpu_phases.total_ms();
     let pert_total_ms = pert_start.elapsed().as_secs_f64() * 1e3;
 
     // Sampled comparison against the arbitrary-precision oracle.

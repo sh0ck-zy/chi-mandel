@@ -6,5 +6,5 @@
 pub mod colorize;
 pub mod executor;
 
-pub use colorize::{colorize_rgb8, colorize_rgba8};
+pub use colorize::{colorize_rgb8, colorize_rgba8, colorize_rgba8_into};
 pub use executor::{ExecutionTelemetry, PlanExecutor};

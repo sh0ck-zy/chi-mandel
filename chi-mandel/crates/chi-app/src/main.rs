@@ -1,14 +1,16 @@
 //! Ç-Mandel desktop research UI.
 //!
-//! Milestone 3: adaptive planner mode with strategy overlay and a
-//! per-tile research inspector, on top of the Milestone 2 interactive
-//! GPU navigation (pan/zoom, cancellation, mismatch telemetry).
+//! v0.2 WP1: two-phase display (preview, then validation), full frame
+//! telemetry ("where did every millisecond go?"), and JSONL session
+//! recording for navigation analysis.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod worker;
 
+use chi_telemetry::{FrameReport, SessionWriter};
 use eframe::egui;
+use std::time::Instant;
 use worker::{PlannerMode, RenderJob, RenderOutcome, RenderWorker, TileOverlayInfo};
 
 fn main() -> eframe::Result {
@@ -33,25 +35,10 @@ fn main() -> eframe::Result {
     )
 }
 
-struct Telemetry {
-    gpu_ms: f64,
-    cpu_ms: f64,
-    planning_ms: f64,
-    colorize_ms: f64,
-    validate_ms: f64,
-    samples: u32,
-    status_mismatch_rate: f64,
-    iteration_mismatch_rate: f64,
-    strategy_summary: Vec<(String, u32)>,
-    classify_fallbacks: u32,
-    cache_hits: u32,
-    stale_dropped: u64,
-}
-
 struct ChiApp {
     worker: Result<RenderWorker, String>,
     // Live navigation state in f64; valid for the shallow/moderate zooms
-    // this milestone supports. Deep-zoom persistence stays decimal-string.
+    // this app supports. Deep-zoom persistence stays decimal-string.
     center_re: f64,
     center_im: f64,
     width: f64,
@@ -60,13 +47,20 @@ struct ChiApp {
     show_mismatch_overlay: bool,
     show_tile_overlay: bool,
     generation: u64,
+    request_started: Option<Instant>,
     render_pixels: (u32, u32),
     texture: Option<egui::TextureHandle>,
     texture_generation: u64,
+    texture_ready_ms: f64,
+    upload_ms: f64,
     mismatch_points: Vec<(u32, u32)>,
     tiles: Vec<TileOverlayInfo>,
     selected_tile: Option<TileOverlayInfo>,
-    telemetry: Option<Telemetry>,
+    strategy_summary: Vec<(String, u32)>,
+    report: Option<FrameReport>,
+    stale_dropped: u64,
+    session: Option<SessionWriter>,
+    session_error: Option<String>,
     adapter: String,
 }
 
@@ -100,13 +94,20 @@ impl ChiApp {
             show_mismatch_overlay: false,
             show_tile_overlay: true,
             generation: 0,
+            request_started: None,
             render_pixels: (0, 0),
             texture: None,
             texture_generation: 0,
+            texture_ready_ms: 0.0,
+            upload_ms: 0.0,
             mismatch_points: Vec::new(),
             tiles: Vec::new(),
             selected_tile: None,
-            telemetry: None,
+            strategy_summary: Vec::new(),
+            report: None,
+            stale_dropped: 0,
+            session: None,
+            session_error: None,
             adapter,
         }
     }
@@ -114,6 +115,7 @@ impl ChiApp {
     fn request_render(&mut self, ctx: &egui::Context, pixels: (u32, u32)) {
         let Ok(worker) = &self.worker else { return };
         self.generation += 1;
+        self.request_started = Some(Instant::now());
         self.render_pixels = pixels;
         worker.submit(RenderJob {
             generation: self.generation,
@@ -129,49 +131,94 @@ impl ChiApp {
     }
 
     fn apply_outcome(&mut self, ctx: &egui::Context, outcome: RenderOutcome) {
-        // Cancellation policy: a result older than the newest request is
-        // stale and must never overwrite a newer viewport (plan §9.4).
-        if outcome.generation < self.generation {
-            if let Some(t) = &mut self.telemetry {
-                t.stale_dropped += 1;
+        match outcome {
+            RenderOutcome::Preview {
+                generation,
+                pixel_width,
+                pixel_height,
+                rgba,
+                tiles,
+                strategy_summary,
+            } => {
+                // Cancellation policy: a result older than the newest
+                // request is stale and must never overwrite it.
+                if generation < self.generation {
+                    self.stale_dropped += 1;
+                    return;
+                }
+                let upload_start = Instant::now();
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [pixel_width as usize, pixel_height as usize],
+                    &rgba,
+                );
+                match &mut self.texture {
+                    Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+                    None => {
+                        self.texture = Some(ctx.load_texture(
+                            "mandelbrot",
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+                self.upload_ms = upload_start.elapsed().as_secs_f64() * 1e3;
+                self.texture_ready_ms = self
+                    .request_started
+                    .map(|t| t.elapsed().as_secs_f64() * 1e3)
+                    .unwrap_or_default();
+                self.texture_generation = generation;
+                self.tiles = tiles;
+                self.strategy_summary = strategy_summary;
+                self.selected_tile = None;
             }
+            RenderOutcome::Validated {
+                generation,
+                mut report,
+                mismatch_points,
+            } => {
+                if generation < self.generation {
+                    self.stale_dropped += 1;
+                    return;
+                }
+                self.mismatch_points = mismatch_points;
+                // Texture upload happened in the preview phase of this
+                // same generation; fold it into the final report.
+                if generation == self.texture_generation {
+                    report.texture_ready_ms = self.texture_ready_ms;
+                    report.colorize.upload_ms = self.upload_ms;
+                }
+                if let Some(session) = &mut self.session {
+                    if let Err(err) = session.write(&report) {
+                        self.session_error = Some(err.to_string());
+                        self.session = None;
+                    }
+                }
+                self.report = Some(*report);
+            }
+        }
+    }
+
+    fn toggle_session(&mut self) {
+        if self.session.is_some() {
+            self.session = None;
             return;
         }
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [outcome.pixel_width as usize, outcome.pixel_height as usize],
-            &outcome.rgba,
-        );
-        match &mut self.texture {
-            Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
-            None => {
-                self.texture =
-                    Some(ctx.load_texture("mandelbrot", image, egui::TextureOptions::LINEAR));
+        let path = std::path::PathBuf::from(format!(
+            "results/sessions/session-gen{}.jsonl",
+            self.generation
+        ));
+        match SessionWriter::open(&path) {
+            Ok(writer) => {
+                self.session = Some(writer);
+                self.session_error = None;
             }
+            Err(err) => self.session_error = Some(err.to_string()),
         }
-        self.texture_generation = outcome.generation;
-        self.mismatch_points = outcome.mismatch_points;
-        self.tiles = outcome.tiles;
-        self.selected_tile = None;
-        let stale_dropped = self.telemetry.as_ref().map_or(0, |t| t.stale_dropped);
-        self.telemetry = Some(Telemetry {
-            gpu_ms: outcome.gpu_ms,
-            cpu_ms: outcome.cpu_ms,
-            planning_ms: outcome.planning_ms,
-            colorize_ms: outcome.colorize_ms,
-            validate_ms: outcome.validate_ms,
-            samples: outcome.samples,
-            status_mismatch_rate: outcome.status_mismatch_rate,
-            iteration_mismatch_rate: outcome.iteration_mismatch_rate,
-            strategy_summary: outcome.strategy_summary,
-            classify_fallbacks: outcome.classify_fallbacks,
-            cache_hits: outcome.cache_hits,
-            stale_dropped,
-        });
     }
 
     fn side_panel(&mut self, ctx: &egui::Context) {
         egui::SidePanel::right("telemetry")
-            .default_width(300.0)
+            .default_width(310.0)
             .show(ctx, |ui| {
                 ui.heading("Ç-Mandel");
                 ui.label(chi_core::MOTTO);
@@ -218,6 +265,24 @@ impl ChiApp {
                     .changed();
                 ui.checkbox(&mut self.show_tile_overlay, "Strategy overlay");
                 ui.checkbox(&mut self.show_mismatch_overlay, "Mismatch overlay");
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if self.session.is_some() {
+                            "Stop session recording"
+                        } else {
+                            "Record session (JSONL)"
+                        })
+                        .clicked()
+                    {
+                        self.toggle_session();
+                    }
+                    if let Some(session) = &self.session {
+                        ui.label(format!("{} frames", session.frames_written));
+                    }
+                });
+                if let Some(err) = &self.session_error {
+                    ui.colored_label(egui::Color32::RED, format!("session: {err}"));
+                }
                 if ui.button("Reset view").clicked() {
                     self.center_re = -0.5;
                     self.center_im = 0.0;
@@ -229,37 +294,66 @@ impl ChiApp {
                 }
 
                 ui.separator();
-                ui.label("Telemetry");
-                if let Some(t) = &self.telemetry {
-                    ui.monospace(format!("planning    {:7.2} ms", t.planning_ms));
-                    ui.monospace(format!("gpu         {:7.2} ms", t.gpu_ms));
-                    ui.monospace(format!("cpu         {:7.2} ms", t.cpu_ms));
-                    ui.monospace(format!("colorize    {:7.2} ms", t.colorize_ms));
-                    ui.monospace(format!("validate    {:7.2} ms", t.validate_ms));
-                    ui.monospace(format!("samples     {:7}", t.samples));
-                    ui.monospace(format!("status mism {:7.4}", t.status_mismatch_rate));
-                    ui.monospace(format!("iter mism   {:7.4}", t.iteration_mismatch_rate));
-                    ui.monospace(format!("cache hits  {:7}", t.cache_hits));
-                    ui.monospace(format!("cls fallbk  {:7}", t.classify_fallbacks));
-                    ui.monospace(format!("stale drop  {:7}", t.stale_dropped));
-                    if !t.strategy_summary.is_empty() {
-                        ui.separator();
-                        ui.label("Tiles by strategy");
-                        for (name, count) in &t.strategy_summary {
-                            ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(10.0, 10.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().rect_filled(rect, 2.0, strategy_color(name));
-                                ui.monospace(format!("{name:<10} {count}"));
-                            });
-                        }
-                    }
+                ui.label("Frame report");
+                if let Some(r) = &self.report {
+                    ui.monospace(format!("route       {}", r.route.route));
+                    ui.monospace(format!("first img   {:7.2} ms", r.first_image_ms));
+                    ui.monospace(format!("tex ready   {:7.2} ms", r.texture_ready_ms));
+                    ui.monospace(format!("validated   {:7.2} ms", r.validated_ms));
+                    ui.separator();
+                    ui.monospace(format!("planning    {:7.2} ms", r.planning_ms));
+                    ui.monospace(format!(
+                        "gpu e/w/r   {:5.2}/{:5.2}/{:5.2}",
+                        r.gpu.encode_ms, r.gpu.wait_ms, r.gpu.readback_ms
+                    ));
+                    ui.monospace(format!(
+                        "gpu batches {:3} dispatches {:5}",
+                        r.gpu.batches, r.gpu.dispatches
+                    ));
+                    ui.monospace(format!("cpu         {:7.2} ms", r.cpu_ms));
+                    ui.monospace(format!("cpu big     {:7.2} ms", r.cpu_big_ms));
+                    ui.monospace(format!("reference   {:7.2} ms", r.reference_ms));
+                    ui.monospace(format!("validation  {:7.2} ms", r.validation_ms));
+                    ui.monospace(format!(
+                        "colorize a/p/u {:4.2}/{:5.2}/{:5.2}",
+                        r.colorize.alloc_ms, r.colorize.palette_ms, r.colorize.upload_ms
+                    ));
+                    ui.monospace(format!("unattributed{:7.2} ms", r.unattributed_ms()));
+                    ui.separator();
+                    ui.monospace(format!(
+                        "leaves {:5}  subdiv {:4}",
+                        r.leaf_tiles, r.subdivision_markers
+                    ));
+                    ui.monospace(format!(
+                        "samples {:4} mism {:.4}/{:.4}",
+                        r.validation_samples, r.status_mismatch_rate, r.iteration_mismatch_rate
+                    ));
+                    ui.monospace(format!(
+                        "fallbk {:3} repair {:4} big {:5}",
+                        r.fallback_tiles, r.repaired_pixels, r.big_pixel_evals
+                    ));
+                    ui.monospace(format!(
+                        "cache hits {:4}  unresolved {:.4}",
+                        r.cache_hits, r.unresolved_fraction
+                    ));
                 }
                 ui.monospace(format!("generation  {:7}", self.generation));
+                ui.monospace(format!("stale drop  {:7}", self.stale_dropped));
                 if self.texture_generation < self.generation {
                     ui.spinner();
+                }
+
+                if !self.strategy_summary.is_empty() {
+                    ui.separator();
+                    ui.label("Tiles by strategy");
+                    for (name, count) in &self.strategy_summary {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, 2.0, strategy_color(name));
+                            ui.monospace(format!("{name:<10} {count}"));
+                        });
+                    }
                 }
 
                 if let Some(tile) = &self.selected_tile {

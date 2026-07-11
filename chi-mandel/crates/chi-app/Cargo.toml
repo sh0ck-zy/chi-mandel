@@ -15,6 +15,7 @@ chi-cpu = { path = "../chi-cpu" }
 chi-gpu = { path = "../chi-gpu" }
 chi-planner = { path = "../chi-planner" }
 chi-render = { path = "../chi-render" }
+chi-telemetry = { version = "0.1.0", path = "../chi-telemetry" }
 eframe = "0.32"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

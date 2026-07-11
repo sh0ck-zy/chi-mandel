@@ -2,6 +2,7 @@
 
 use crate::context::{GpuContext, GpuError};
 use chi_core::{PixelStatus, ResolvedViewport, ScientificField, TileBounds};
+use chi_telemetry::GpuPhaseTiming;
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
@@ -49,9 +50,9 @@ pub fn render_tiles_perturbation(
     max_iterations: u32,
     reference_pixel: (f32, f32),
     into: &mut ScientificField,
-) -> Result<f64, GpuError> {
+) -> Result<GpuPhaseTiming, GpuError> {
     if tiles.is_empty() {
-        return Ok(0.0);
+        return Ok(GpuPhaseTiming::default());
     }
     if orbit_f32.is_empty() {
         return Err(GpuError::Readback("empty reference orbit".into()));
@@ -211,6 +212,8 @@ pub fn render_tiles_perturbation(
         }
     }
     encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, output_size);
+    let encode_ms = start.elapsed().as_secs_f64() * 1e3;
+    let submit_start = Instant::now();
     gpu.queue.submit(Some(encoder.finish()));
 
     let slice = staging_buffer.slice(..);
@@ -225,6 +228,8 @@ pub fn render_tiles_perturbation(
         .map_err(|_| GpuError::Readback("map_async callback dropped".into()))?
         .map_err(|e| GpuError::Readback(e.to_string()))?;
 
+    let wait_ms = submit_start.elapsed().as_secs_f64() * 1e3;
+    let readback_start = Instant::now();
     let data = slice
         .get_mapped_range()
         .map_err(|e| GpuError::Readback(e.to_string()))?;
@@ -251,5 +256,11 @@ pub fn render_tiles_perturbation(
     drop(data);
     staging_buffer.unmap();
 
-    Ok(start.elapsed().as_secs_f64() * 1e3)
+    Ok(GpuPhaseTiming {
+        encode_ms,
+        wait_ms,
+        readback_ms: readback_start.elapsed().as_secs_f64() * 1e3,
+        dispatches: tiles.len() as u32,
+        batches: 1,
+    })
 }

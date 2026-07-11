@@ -52,6 +52,7 @@ struct CachedTile {
 pub struct ExecutionTelemetry {
     pub tiles_by_strategy: HashMap<String, u32>,
     pub pixels_by_strategy: HashMap<String, u64>,
+    pub gpu: chi_telemetry::GpuPhaseTiming,
     pub gpu_ms: f64,
     pub cpu_ms: f64,
     pub cpu_big_ms: f64,
@@ -238,7 +239,10 @@ impl PlanExecutor {
                         plan.max_iterations,
                         &mut field,
                     ) {
-                        Ok(ms) => telemetry.gpu_ms += ms,
+                        Ok(t) => {
+                            telemetry.gpu.accumulate(&t);
+                            telemetry.gpu_ms += t.total_ms();
+                        }
                         Err(err) => {
                             // GPU failure: CPU fallback, never a blank tile.
                             tracing::warn!(error = %err, "GPU tile batch failed; CPU fallback");
@@ -349,8 +353,9 @@ impl PlanExecutor {
                 center_pixel,
                 field,
             ) {
-                Ok(ms) => {
-                    telemetry.gpu_ms += ms;
+                Ok(t) => {
+                    telemetry.gpu.accumulate(&t);
+                    telemetry.gpu_ms += t.total_ms();
                     true
                 }
                 Err(err) => {
@@ -478,7 +483,10 @@ impl PlanExecutor {
                 (cx as f32 + 0.5, cy as f32 + 0.5),
                 field,
             )
-            .map(|ms| telemetry.gpu_ms += ms)
+            .map(|t| {
+                telemetry.gpu.accumulate(&t);
+                telemetry.gpu_ms += t.total_ms();
+            })
             .is_ok();
             if !ok {
                 break;

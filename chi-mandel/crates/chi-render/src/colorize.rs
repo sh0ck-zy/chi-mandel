@@ -23,12 +23,35 @@ pub fn colorize_rgb8(field: &ScientificField) -> Vec<u8> {
 /// Same palette as [`colorize_rgb8`] but RGBA8 (alpha 255), matching
 /// texture upload formats.
 pub fn colorize_rgba8(field: &ScientificField) -> Vec<u8> {
-    let mut out = Vec::with_capacity(field.statuses.len() * 4);
-    for i in 0..field.statuses.len() {
-        out.extend_from_slice(&pixel_rgb(field, i));
-        out.push(255);
-    }
+    let mut out = Vec::new();
+    colorize_rgba8_into(field, &mut out);
     out
+}
+
+/// Colorize into a persistent buffer, reporting allocation and palette
+/// time separately (v0.2 WP1). Reusing `out` across frames makes
+/// `alloc_ms` zero after the first frame.
+pub fn colorize_rgba8_into(
+    field: &ScientificField,
+    out: &mut Vec<u8>,
+) -> chi_telemetry::ColorizeTiming {
+    let mut timing = chi_telemetry::ColorizeTiming::default();
+    let needed = field.statuses.len() * 4;
+
+    let alloc_start = std::time::Instant::now();
+    if out.len() != needed {
+        out.resize(needed, 0);
+        timing.alloc_ms = alloc_start.elapsed().as_secs_f64() * 1e3;
+    }
+
+    let palette_start = std::time::Instant::now();
+    for i in 0..field.statuses.len() {
+        let rgb = pixel_rgb(field, i);
+        out[i * 4..i * 4 + 3].copy_from_slice(&rgb);
+        out[i * 4 + 3] = 255;
+    }
+    timing.palette_ms = palette_start.elapsed().as_secs_f64() * 1e3;
+    timing
 }
 
 fn pixel_rgb(field: &ScientificField, i: usize) -> [u8; 3] {

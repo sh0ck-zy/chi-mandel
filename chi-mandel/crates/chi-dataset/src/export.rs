@@ -194,7 +194,7 @@ fn write_channels(
 
     let mut sums = Checksums::default();
     let write = |name: &str,
-                     writer: &dyn Fn(&mut Vec<u8>) -> std::io::Result<()>|
+                 writer: &dyn Fn(&mut Vec<u8>) -> std::io::Result<()>|
      -> Result<String, ExportError> {
         let path = dir.join(name);
         let mut buffer = Vec::new();

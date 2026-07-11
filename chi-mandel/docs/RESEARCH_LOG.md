@@ -504,3 +504,36 @@ Decision:
 Per Entry 002 and V0_2_RESEARCH_PLAN.md, learned compression is paused.
 The dataset bridge stays as-is (unused by v0.2) and v0.2 work begins:
 telemetry cleanup first, then the deterministic frame router.
+
+---
+
+Date: 2026-07-12
+Commit: (v0.2 WP1)
+
+Question:
+Where does every millisecond of a frame go?
+
+Change:
+chi-telemetry crate: FrameReport (first-image / texture-ready /
+validated milestones, GPU encode/wait/readback split with batch and
+dispatch counts, colorize alloc/palette/upload split, work counters,
+unattributed_ms residual), JSONL SessionWriter, check_coverage (leaf
+tiles must tile the frame exactly once — gap/overlap/out-of-bounds all
+detected, tested). GPU batch functions now return phase timings.
+Executor accumulates GpuPhaseTiming. Colorize gained a persistent-
+buffer variant with alloc/palette split. App worker is two-phase:
+Preview (pixels ship before validation) then Validated (full report);
+app records sessions to results/sessions/*.jsonl on demand and shows
+the full frame report.
+
+Result (first live report, full-set adaptive, ~2.4 MP retina frame):
+planning 9.2 ms; GPU encode/wait/readback 60/89/8.5 ms across 1868
+dispatches in 1 batch; cpu 3.4 ms; validation 17.2 ms; colorize
+palette 55 ms; unattributed 19.7 ms. The report immediately confirms
+v0.1's diagnosis quantitatively: per-dispatch overhead and CPU
+colorization dominate adaptive frames, exactly what WP2 (router) and
+WP3 (GPU colorization) attack.
+
+Decision:
+WP1 acceptance met (single-frame attribution + coverage consistency +
+JSONL sessions). Proceed to WP2 (deterministic frame router).

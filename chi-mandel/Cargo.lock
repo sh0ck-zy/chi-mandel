@@ -697,6 +697,7 @@ dependencies = [
  "chi-gpu",
  "chi-planner",
  "chi-render",
+ "chi-telemetry",
  "eframe",
  "tracing",
  "tracing-subscriber",
@@ -713,6 +714,7 @@ dependencies = [
  "chi-planner",
  "chi-reference",
  "chi-render",
+ "chi-telemetry",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -781,6 +783,7 @@ dependencies = [
  "chi-cpu",
  "chi-numerics",
  "chi-reference",
+ "chi-telemetry",
  "pollster",
  "thiserror 2.0.18",
  "tracing",
@@ -830,8 +833,19 @@ dependencies = [
  "chi-numerics",
  "chi-planner",
  "chi-reference",
+ "chi-telemetry",
  "serde",
  "tracing",
+]
+
+[[package]]
+name = "chi-telemetry"
+version = "0.1.0"
+dependencies = [
+ "chi-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
