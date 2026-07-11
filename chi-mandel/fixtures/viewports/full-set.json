@@ -1,0 +1,13 @@
+{
+  "viewport": {
+    "center_re": "-0.5",
+    "center_im": "0",
+    "width": "3.5",
+    "pixel_width": 1024,
+    "pixel_height": 768
+  },
+  "max_iterations": { "max_iterations": 1000 },
+  "quality": "final",
+  "latency_target_ms": null,
+  "mode": "image"
+}

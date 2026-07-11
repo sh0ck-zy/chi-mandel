@@ -1,0 +1,28 @@
+[package]
+name = "chi-cli"
+description = "Command-line interface for Ç-Mandel: render, benchmark, inspect-plan."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "chi-cli"
+path = "src/main.rs"
+
+[dependencies]
+chi-bench = { version = "0.1.0", path = "../chi-bench" }
+chi-core = { path = "../chi-core" }
+chi-cpu = { path = "../chi-cpu" }
+chi-gpu = { version = "0.1.0", path = "../chi-gpu" }
+chi-numerics = { version = "0.1.0", path = "../chi-numerics" }
+chi-planner = { path = "../chi-planner" }
+chi-render = { path = "../chi-render" }
+clap = { version = "4", features = ["derive"] }
+png = "0.18"
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true

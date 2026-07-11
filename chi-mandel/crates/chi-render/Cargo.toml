@@ -1,0 +1,19 @@
+[package]
+name = "chi-render"
+description = "Render orchestration for Ç-Mandel: colorization, compositing, tile queue (later milestones)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chi-core = { path = "../chi-core" }
+chi-cpu = { path = "../chi-cpu" }
+chi-gpu = { path = "../chi-gpu" }
+chi-numerics = { path = "../chi-numerics" }
+chi-planner = { path = "../chi-planner" }
+chi-reference = { version = "0.1.0", path = "../chi-reference" }
+serde = { version = "1", features = ["derive"] }
+tracing = "0.1"
+
+[lints]
+workspace = true

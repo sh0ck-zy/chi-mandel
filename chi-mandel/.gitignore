@@ -1,0 +1,5 @@
+/target
+results/
+*.png
+!fixtures/golden/*.png
+.DS_Store

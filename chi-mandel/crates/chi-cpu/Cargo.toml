@@ -1,0 +1,27 @@
+[package]
+name = "chi-cpu"
+description = "CPU compute backends for Ç-Mandel: direct f64 baseline, arbitrary-precision oracle, sparse validation, fallback."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chi-core = { path = "../chi-core" }
+chi-numerics = { path = "../chi-numerics" }
+rug = { version = "1.30.0", default-features = false, features = ["float", "std"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+criterion = "0.7"
+
+[[bench]]
+name = "render_bench"
+harness = false
+
+[[bench]]
+name = "big_bench"
+harness = false
+
+[lints]
+workspace = true
