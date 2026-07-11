@@ -1,6 +1,7 @@
 //! Ç-Mandel command-line interface.
 
 mod bench_cmd;
+mod dataset_cmd;
 mod inspect_cmd;
 mod render_cmd;
 
@@ -26,6 +27,8 @@ enum Command {
     Benchmark(bench_cmd::BenchArgs),
     /// Show the planner's tile plan for a render request without executing it.
     InspectPlan(inspect_cmd::InspectArgs),
+    /// Export a teacher-grade scientific-field dataset (compression track).
+    Dataset(dataset_cmd::DatasetArgs),
 }
 
 fn main() -> std::process::ExitCode {
@@ -63,6 +66,13 @@ fn main() -> std::process::ExitCode {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("inspect-plan failed: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        },
+        Some(Command::Dataset(args)) => match dataset_cmd::run(&args) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("dataset export failed: {err}");
                 std::process::ExitCode::FAILURE
             }
         },

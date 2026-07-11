@@ -3,3 +3,6 @@ results/
 *.png
 !fixtures/golden/*.png
 .DS_Store
+datasets/
+research/chi-codec/.venv/
+research/chi-codec/reports/

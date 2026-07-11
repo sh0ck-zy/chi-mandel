@@ -11,6 +11,7 @@ members = [
     "crates/chi-planner",
     "crates/chi-reference",
     "crates/chi-bench",
+    "crates/chi-dataset",
 ]
 
 [workspace.package]

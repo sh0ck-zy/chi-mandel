@@ -726,6 +726,7 @@ dependencies = [
  "chi-bench",
  "chi-core",
  "chi-cpu",
+ "chi-dataset",
  "chi-gpu",
  "chi-numerics",
  "chi-planner",
@@ -756,6 +757,18 @@ dependencies = [
  "criterion",
  "rug",
  "serde",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "chi-dataset"
+version = "0.1.0"
+dependencies = [
+ "chi-core",
+ "chi-cpu",
+ "chi-numerics",
+ "serde",
+ "serde_json",
  "thiserror 2.0.18",
 ]
 

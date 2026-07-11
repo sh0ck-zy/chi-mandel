@@ -13,6 +13,7 @@ path = "src/main.rs"
 chi-bench = { version = "0.1.0", path = "../chi-bench" }
 chi-core = { path = "../chi-core" }
 chi-cpu = { path = "../chi-cpu" }
+chi-dataset = { version = "0.1.0", path = "../chi-dataset" }
 chi-gpu = { version = "0.1.0", path = "../chi-gpu" }
 chi-numerics = { version = "0.1.0", path = "../chi-numerics" }
 chi-planner = { path = "../chi-planner" }
