@@ -148,6 +148,7 @@ pub enum ReasonCode {
     MaxDepthFallback,
     ValidationFallback,
     DeepZoomBigFloat,
+    ModerateDeepPerturbation,
 }
 
 /// The planner's decision for one tile.

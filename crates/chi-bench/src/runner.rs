@@ -29,6 +29,8 @@ pub struct TimingMs {
     pub reference: f64,
     pub gpu: f64,
     pub cpu_big: f64,
+    pub cpu: f64,
+    pub validation: f64,
 }
 
 /// Work counters for one run.
@@ -193,6 +195,9 @@ fn run_once(
                 executor.execute_with_source(gpu, &resolved, Some(viewport), &plan);
             timing.gpu = telemetry.gpu_ms;
             timing.cpu_big = telemetry.cpu_big_ms;
+            timing.cpu = telemetry.cpu_ms + telemetry.classify_ms + telemetry.cache_ms;
+            timing.validation =
+                telemetry.classify_validation_ms + telemetry.perturbation_validation_ms;
             timing.reference = telemetry.reference_ms;
             work.big_precision_pixel_evals = telemetry.big_pixel_evals;
             work.reference_orbits = telemetry.reference_orbits + telemetry.local_reference_orbits;

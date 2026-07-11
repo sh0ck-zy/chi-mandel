@@ -154,14 +154,22 @@ impl TilePlanner for RulesPlannerV1 {
                 ConfidenceLevel::Heuristic,
             )
         } else {
+            // Below direct-f32 range but above the arbitrary-precision
+            // threshold: perturbation deltas stay accurate where
+            // absolute f32 coordinates cannot; the executor validates
+            // against the f64 oracle here.
             (
-                ComputeStrategy::CpuF64Direct,
-                ReasonCode::ValidationFallback,
+                ComputeStrategy::GpuPerturbation {
+                    reference_id: chi_core::ReferenceId(0),
+                    numeric_mode: chi_core::DeltaNumericMode::F32,
+                },
+                ReasonCode::ModerateDeepPerturbation,
                 format!(
-                    "width {:.2e} below GPU f32 range but within f64; CPU f64",
+                    "width {:.2e} below f32 range; perturbation against \
+                     center reference orbit",
                     viewport.width
                 ),
-                ConfidenceLevel::CrossChecked,
+                ConfidenceLevel::Heuristic,
             )
         };
 
@@ -205,18 +213,20 @@ pub struct FramePlan {
 /// config's max depth — the recursion re-plans children on their own
 /// features, so a child may subdivide again or settle).
 pub fn plan_frame(
-    planner: &dyn TilePlanner,
+    planner: &(dyn TilePlanner + Sync),
     config: &PlannerConfig,
     viewport: &ResolvedViewport,
     max_iterations: u32,
-    is_cached: &dyn Fn(&TileDescriptor) -> bool,
+    is_cached: &(dyn Fn(&TileDescriptor) -> bool + Sync),
 ) -> FramePlan {
-    let mut queue: Vec<TileDescriptor> = base_grid(
+    use rayon::prelude::*;
+
+    let mut wave: Vec<TileDescriptor> = base_grid(
         viewport.pixel_width,
         viewport.pixel_height,
         config.tile_size,
     );
-    let mut tiles = Vec::with_capacity(queue.len());
+    let mut tiles = Vec::with_capacity(wave.len());
     let mut timing = PlanTiming::default();
     let sample_iters =
         ((f64::from(max_iterations) * config.sample_iteration_fraction) as u32).max(64);
@@ -225,45 +235,52 @@ pub fn plan_frame(
     // entirely (the depth rule decides without features).
     let features_are_meaningful = viewport.width >= config.cpu_f64_min_width;
 
-    while let Some(descriptor) = queue.pop() {
-        let sample_start = Instant::now();
-        let mut features = if features_are_meaningful {
-            extract_features(
-                viewport,
-                &descriptor.bounds,
-                config.sample_grid,
-                sample_iters,
-            )
-        } else {
-            chi_core::TileFeatures {
-                zoom_log10: (3.5 / viewport.width).log10(),
-                sampled_escape_min: 0,
-                sampled_escape_max: 0,
-                sampled_escape_variance: 0.0,
-                escaped_fraction: 0.0,
-                interior_fraction: 0.0,
-                unresolved_fraction: 1.0,
-                perturbation_stability_score: 0.0,
-                estimated_boundary_complexity: 0.0,
-                cache_hit: false,
+    // Waves: plan all queued tiles in parallel, then expand subdivide
+    // decisions into the next wave. Planner overhead is measured as
+    // wall time — the number the user actually pays.
+    while !wave.is_empty() {
+        let wave_start = Instant::now();
+        let planned: Vec<TilePlan> = wave
+            .par_iter()
+            .map(|descriptor| {
+                let mut features = if features_are_meaningful {
+                    extract_features(
+                        viewport,
+                        &descriptor.bounds,
+                        config.sample_grid,
+                        sample_iters,
+                    )
+                } else {
+                    chi_core::TileFeatures {
+                        zoom_log10: (3.5 / viewport.width).log10(),
+                        sampled_escape_min: 0,
+                        sampled_escape_max: 0,
+                        sampled_escape_variance: 0.0,
+                        escaped_fraction: 0.0,
+                        interior_fraction: 0.0,
+                        unresolved_fraction: 1.0,
+                        perturbation_stability_score: 0.0,
+                        estimated_boundary_complexity: 0.0,
+                        cache_hit: false,
+                    }
+                };
+                features.cache_hit = is_cached(descriptor);
+                planner.plan_tile(viewport, descriptor, &features, max_iterations)
+            })
+            .collect();
+        timing.sampling_ms += wave_start.elapsed().as_secs_f64() * 1e3;
+        timing.tiles_sampled += wave.len() as u32;
+
+        let mut next_wave = Vec::new();
+        for (plan, descriptor) in planned.iter().zip(&wave) {
+            if plan.strategy == ComputeStrategy::Subdivide {
+                next_wave.extend(subdivide(descriptor));
             }
-        };
-        features.cache_hit = is_cached(&descriptor);
-        timing.sampling_ms += sample_start.elapsed().as_secs_f64() * 1e3;
-        timing.tiles_sampled += 1;
-
-        let decide_start = Instant::now();
-        let plan = planner.plan_tile(viewport, &descriptor, &features, max_iterations);
-        timing.decide_ms += decide_start.elapsed().as_secs_f64() * 1e3;
-
-        if plan.strategy == ComputeStrategy::Subdivide {
-            queue.extend(subdivide(&descriptor));
-            // Keep the subdivide decision for inspectability: the
-            // overlay and telemetry can show why refinement happened.
-            tiles.push(plan);
-        } else {
-            tiles.push(plan);
         }
+        // Subdivide decisions are kept for inspectability: the overlay
+        // and telemetry can show why refinement happened.
+        tiles.extend(planned);
+        wave = next_wave;
     }
 
     // Deterministic output order regardless of queue traversal.

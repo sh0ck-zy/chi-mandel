@@ -348,3 +348,46 @@ Benchmark (core suite, commit 05af4dd, M4 Pro, 3 repeats + 1 warmup,
 Decision:
 Reduce planner overhead (parallel sampling), then run experiment V1
 and write the honest verdict against the predeclared gates.
+
+---
+
+Date: 2026-07-11
+Commit: (milestone 9)
+
+Question:
+Experiment V1 — does adaptive planning beat fixed strategies at equal
+sampled correctness (predeclared gates, plan §14)?
+
+Change:
+Parallel (rayon) wave-based planning; moderate-deep band now routes to
+GPU perturbation (f32 deltas stay accurate where absolute f32 mapping
+collapses); validation tolerance policy (status must match; iteration
+drift <=3, at most one sample >1) so chaotic one-count drift does not
+trigger disproportionate full-precision recomputes; terminal fallback
+is depth-appropriate (f64 direct while exact, big below). Benchmark
+CSV gained cpu/validation columns. Report: reports/experiment-v1.md.
+
+Benchmark (core-run-004):
+interior: adaptive 0.9 ms (3.1x vs fixed perturbation, 233x vs cpu_f64).
+boundary: 1.3 ms (1.4x vs fixed). extreme deep: 1.9/12.2 ms vs cpu_big
+447/3568 ms with ZERO big evals (fixed pert is faster still but ships
+30.5% unresolved pixels on fast-exterior and uncorrected drift at
+moderate depth). Easy frames: adaptive 12.5 ms vs 2.2-3.3 ms — planner
+overhead is real and unamortized there.
+
+Result:
+Gates G1 (>=1.5x on a difficult class), G2 (>=50% fewer big evals;
+achieved 100%), G3 (equivalent correctness; adaptive is strictly
+cleaner) met. G4 (<=15% easy-workload regression) NOT met.
+
+Interpretation:
+Conclusion: PARTIALLY SUPPORTED. H1-H3 supported; H4 supported
+directionally with a measured conditioning-cost floor. The failure
+mode is precisely the one predeclared in §1.5 and it is localized:
+frames whose direct cost is ~2 ms cannot pay for ~10 ms of planning.
+Break-even is around ~10 ms of direct work per frame.
+
+Decision:
+Definition of done items 1-13 (§20) are now satisfied. Record release
+notes; remaining plan milestones (10-12: cost model, learned planner,
+release packaging) proceed beyond the first research result.

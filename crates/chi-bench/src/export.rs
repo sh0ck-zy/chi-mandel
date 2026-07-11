@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 /// Flatten results to CSV, one row per recorded run.
 pub fn to_csv(results: &[CaseResult]) -> String {
     let mut out = String::from(
-        "case_id,class,strategy,run,end_to_end_ms,planning_ms,reference_ms,gpu_ms,cpu_big_ms,\
+        "case_id,class,strategy,run,end_to_end_ms,planning_ms,reference_ms,gpu_ms,cpu_big_ms,cpu_ms,validation_ms,\
          pixels,tiles,big_pixel_evals,reference_orbits,fallback_tiles,pixel_repairs,cache_hits,\
          memory_bytes,samples,classification_mismatch_rate,iteration_mismatch_rate,\
          max_smooth_error,unresolved_fraction,failure_fraction\n",
@@ -16,7 +16,7 @@ pub fn to_csv(results: &[CaseResult]) -> String {
         for (i, run) in result.runs.iter().enumerate() {
             let _ = writeln!(
                 out,
-                "{},{},{},{},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.4},{:.6},{:.6}",
+                "{},{},{},{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.4},{:.6},{:.6}",
                 result.case_id,
                 result.class,
                 result.strategy,
@@ -26,6 +26,8 @@ pub fn to_csv(results: &[CaseResult]) -> String {
                 run.timing_ms.reference,
                 run.timing_ms.gpu,
                 run.timing_ms.cpu_big,
+                run.timing_ms.cpu,
+                run.timing_ms.validation,
                 run.work.pixels,
                 run.work.tiles,
                 run.work.big_precision_pixel_evals,

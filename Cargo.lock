@@ -790,6 +790,7 @@ dependencies = [
  "chi-core",
  "chi-cpu",
  "chi-numerics",
+ "rayon",
  "serde",
  "serde_json",
 ]

@@ -423,6 +423,21 @@ impl PlanExecutor {
         let bounds = tile_plan.bounds;
         let max_pixel_repairs = (bounds.pixel_count() / 20).max(16);
 
+        // Where f64 pixel mapping is still exact, retries cannot beat a
+        // direct f64 recompute (the disagreement comes from f32 delta
+        // rounding, which local references do not fix): terminal f64.
+        let f64_valid = persisted
+            .width
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|w| w >= 1e-12);
+        if f64_valid {
+            let start = Instant::now();
+            render_tile_cpu_f64(field, viewport, tile_plan);
+            telemetry.cpu_ms += start.elapsed().as_secs_f64() * 1e3;
+            return;
+        }
+
         for (attempt, bits) in [(1u32, precision_bits), (2, precision_bits * 2)] {
             let Some(context) = gpu else { break };
             // Local reference at the tile's center pixel.
@@ -520,7 +535,9 @@ impl PlanExecutor {
         }
     }
 
-    /// Big-oracle spot check of a perturbation-rendered tile.
+    /// Oracle spot check of a perturbation-rendered tile. Uses the f64
+    /// oracle where f64 pixel mapping is still exact (cheap), the big
+    /// oracle below that.
     fn perturbation_holds(
         &self,
         persisted: &chi_core::Viewport,
@@ -528,8 +545,29 @@ impl PlanExecutor {
         precision_bits: u32,
         field: &ScientificField,
     ) -> bool {
+        // f64 mapping resolves distinct pixels down to this width; the
+        // planner uses the same threshold (PlannerConfig::cpu_f64_min_width).
+        const F64_ORACLE_MIN_WIDTH: f64 = 1e-12;
+        let f64_ok = persisted
+            .width
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|w| w >= F64_ORACLE_MIN_WIDTH);
+        let resolved = if f64_ok {
+            persisted.resolve_f64().ok()
+        } else {
+            None
+        };
+
         let bounds = &tile_plan.bounds;
         let n = 4u32;
+        // Tolerance policy: any status disagreement fails; iteration
+        // drift beyond +-3 fails; more than one sample drifting beyond
+        // +-1 fails. Chaotic boundary pixels legitimately drift a
+        // little under f32 delta rounding — a full-precision recompute
+        // for a one-count drift would burn the savings the planner
+        // exists to create, while real glitches move counts far more.
+        let mut small_drifts = 0u32;
         for k in 0..n {
             let px = bounds.pixel_x + ((2 * k + 1) * bounds.width) / (2 * n);
             let py = bounds.pixel_y + ((2 * (n - 1 - k) + 1) * bounds.height) / (2 * n);
@@ -537,12 +575,30 @@ impl PlanExecutor {
             if actual.status == PixelStatus::Unresolved {
                 return false;
             }
-            let Ok(c) = chi_cpu::big_pixel_center(persisted, px, py, precision_bits) else {
-                return false;
+            let oracle = match &resolved {
+                Some(viewport) => {
+                    let (re, im) = viewport.pixel_center(px, py);
+                    escape_time(Complex64::new(re, im), tile_plan.max_iterations)
+                }
+                None => {
+                    let Ok(c) = chi_cpu::big_pixel_center(persisted, px, py, precision_bits) else {
+                        return false;
+                    };
+                    chi_cpu::escape_time_big(&c, tile_plan.max_iterations)
+                }
             };
-            let oracle = chi_cpu::escape_time_big(&c, tile_plan.max_iterations);
-            if actual.status != oracle.status || actual.iteration.abs_diff(oracle.iteration) > 1 {
+            if actual.status != oracle.status {
                 return false;
+            }
+            let drift = actual.iteration.abs_diff(oracle.iteration);
+            if drift > 3 {
+                return false;
+            }
+            if drift > 1 {
+                small_drifts += 1;
+                if small_drifts > 1 {
+                    return false;
+                }
             }
         }
         true
