@@ -88,19 +88,22 @@ impl TilePlanner for RulesPlannerV1 {
         } else if viewport.width < cfg.cpu_f64_min_width {
             // Below f64 range the f64-sampled features are meaningless
             // (adjacent pixels collapse), so depth overrides every
-            // feature-driven rule.
-            let precision_bits = chi_numerics::estimate_precision_bits(
-                viewport.dx,
-                &chi_numerics::PrecisionGuard::default(),
-            );
+            // feature-driven rule. One shared reference orbit at the
+            // viewport center plus GPU perturbation replaces per-pixel
+            // arbitrary precision; the executor validates samples
+            // against the big oracle and falls back per tile.
             (
-                ComputeStrategy::CpuBigDirect { precision_bits },
+                ComputeStrategy::GpuPerturbation {
+                    reference_id: chi_core::ReferenceId(0),
+                    numeric_mode: chi_core::DeltaNumericMode::F32,
+                },
                 ReasonCode::DeepZoomBigFloat,
                 format!(
-                    "width {:.2e} below f64 range; arbitrary precision at {} bits",
-                    viewport.width, precision_bits
+                    "width {:.2e} below f64 range; perturbation against \
+                     center reference orbit",
+                    viewport.width
                 ),
-                ConfidenceLevel::CrossChecked,
+                ConfidenceLevel::Heuristic,
             )
         } else if features.interior_fraction == 1.0 && features.estimated_boundary_complexity == 0.0
         {
@@ -361,19 +364,16 @@ mod tests {
             config: config.clone(),
         };
         let plan = plan_frame(&planner, &config, &viewport, 5000, &|_| false);
+        // Deep tiles route to GPU perturbation; the executor owns the
+        // reference orbit and the full-precision fallback.
         assert!(plan
             .tiles
             .iter()
-            .all(|t| matches!(t.strategy, ComputeStrategy::CpuBigDirect { .. })));
-        // Precision estimate must exceed f64's 53 bits by a clear margin.
-        let Some(TilePlan {
-            strategy: ComputeStrategy::CpuBigDirect { precision_bits },
-            ..
-        }) = plan.tiles.first()
-        else {
-            panic!("expected big tiles");
-        };
-        assert!(*precision_bits >= 100, "got {precision_bits} bits");
+            .all(|t| matches!(t.strategy, ComputeStrategy::GpuPerturbation { .. })));
+        assert!(plan
+            .tiles
+            .iter()
+            .all(|t| t.reason.code == ReasonCode::DeepZoomBigFloat));
     }
 
     #[test]

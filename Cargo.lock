@@ -747,6 +747,8 @@ dependencies = [
  "bytemuck",
  "chi-core",
  "chi-cpu",
+ "chi-numerics",
+ "chi-reference",
  "pollster",
  "thiserror 2.0.18",
  "tracing",
@@ -794,6 +796,7 @@ dependencies = [
  "chi-gpu",
  "chi-numerics",
  "chi-planner",
+ "chi-reference",
  "serde",
  "tracing",
 ]

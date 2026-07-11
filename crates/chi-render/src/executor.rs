@@ -61,6 +61,14 @@ pub struct ExecutionTelemetry {
     pub classify_ms: f64,
     pub cache_ms: f64,
     pub classify_validation_ms: f64,
+    /// Reference orbit computation time (reported separately, plan M5).
+    pub reference_ms: f64,
+    pub reference_orbits: u32,
+    pub orbit_cache_hits: u32,
+    pub perturbation_validation_ms: f64,
+    /// Perturbation tiles that failed big-oracle validation and were
+    /// recomputed at full precision.
+    pub perturbation_fallbacks: u32,
     /// Classified tiles whose validation samples disagreed and were
     /// recomputed with the CPU f64 fallback.
     pub classify_fallbacks: u32,
@@ -70,6 +78,7 @@ pub struct ExecutionTelemetry {
 /// Executes frame plans and owns the tile result cache.
 pub struct PlanExecutor {
     cache: HashMap<CacheKey, CachedTile>,
+    orbit_cache: chi_reference::OrbitCache,
     /// Samples per classified tile used to double-check classification.
     classify_validation_samples: u32,
     max_cache_tiles: usize,
@@ -85,6 +94,7 @@ impl PlanExecutor {
     pub fn new() -> Self {
         Self {
             cache: HashMap::new(),
+            orbit_cache: chi_reference::OrbitCache::new(),
             classify_validation_samples: 8,
             max_cache_tiles: 16_384,
         }
@@ -132,6 +142,7 @@ impl PlanExecutor {
         let mut telemetry = ExecutionTelemetry::default();
 
         let mut gpu_tiles: Vec<&TilePlan> = Vec::new();
+        let mut perturbation_tiles: Vec<&TilePlan> = Vec::new();
 
         for tile_plan in &plan.tiles {
             *telemetry
@@ -199,8 +210,11 @@ impl PlanExecutor {
                     }
                     telemetry.cpu_big_ms += start.elapsed().as_secs_f64() * 1e3;
                 }
-                ComputeStrategy::GpuF32Direct | ComputeStrategy::GpuPerturbation { .. } => {
+                ComputeStrategy::GpuF32Direct => {
                     gpu_tiles.push(tile_plan);
+                }
+                ComputeStrategy::GpuPerturbation { .. } => {
+                    perturbation_tiles.push(tile_plan);
                 }
                 ComputeStrategy::Subdivide => {
                     // Marker only: children carry the pixels.
@@ -241,8 +255,152 @@ impl PlanExecutor {
             }
         }
 
+        if !perturbation_tiles.is_empty() {
+            self.execute_perturbation(
+                gpu,
+                viewport,
+                source,
+                plan,
+                &perturbation_tiles,
+                &mut field,
+                &mut telemetry,
+            );
+        }
+
         self.store_in_cache(viewport, plan, &field);
         (field, telemetry)
+    }
+
+    /// Perturbation path: one reference orbit at the viewport center,
+    /// GPU deltas, big-oracle sample validation, per-tile fallback.
+    #[allow(clippy::too_many_arguments)]
+    fn execute_perturbation(
+        &mut self,
+        gpu: Option<&GpuContext>,
+        viewport: &ResolvedViewport,
+        source: Option<&chi_core::Viewport>,
+        plan: &FramePlan,
+        tiles: &[&TilePlan],
+        field: &mut ScientificField,
+        telemetry: &mut ExecutionTelemetry,
+    ) {
+        let Some(persisted) = source else {
+            // Without lossless coordinates there is no valid reference;
+            // degrade to f64 rather than fabricate precision.
+            let start = Instant::now();
+            for tile_plan in tiles {
+                render_tile_cpu_f64(field, viewport, tile_plan);
+            }
+            telemetry.cpu_ms += start.elapsed().as_secs_f64() * 1e3;
+            return;
+        };
+
+        let precision_bits = chi_numerics::estimate_precision_bits(
+            viewport.dx,
+            &chi_numerics::PrecisionGuard::default(),
+        );
+
+        let orbit_key = chi_reference::OrbitKey::new(
+            &persisted.center_re,
+            &persisted.center_im,
+            precision_bits,
+            plan.max_iterations,
+        );
+        let orbit = match self.orbit_cache.get_or_compute(&orbit_key) {
+            Ok((orbit, timing)) => {
+                if let Some(t) = timing {
+                    telemetry.reference_ms += t.compute_ms;
+                    telemetry.reference_orbits += 1;
+                } else {
+                    telemetry.orbit_cache_hits += 1;
+                }
+                orbit
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "reference orbit failed; big fallback");
+                let start = Instant::now();
+                for tile_plan in tiles {
+                    render_tile_cpu_big(field, persisted, tile_plan, precision_bits);
+                    telemetry.big_pixel_evals += tile_plan.bounds.pixel_count();
+                }
+                telemetry.cpu_big_ms += start.elapsed().as_secs_f64() * 1e3;
+                return;
+            }
+        };
+
+        let bounds: Vec<TileBounds> = tiles.iter().map(|t| t.bounds).collect();
+        let gpu_ok = match gpu {
+            Some(context) => match chi_gpu::render_tiles_perturbation(
+                context,
+                viewport,
+                &bounds,
+                &orbit.as_f32_pairs(),
+                orbit.escaped_at.is_some(),
+                plan.max_iterations,
+                field,
+            ) {
+                Ok(ms) => {
+                    telemetry.gpu_ms += ms;
+                    true
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "perturbation batch failed; big fallback");
+                    false
+                }
+            },
+            None => false,
+        };
+
+        if !gpu_ok {
+            let start = Instant::now();
+            for tile_plan in tiles {
+                render_tile_cpu_big(field, persisted, tile_plan, precision_bits);
+                telemetry.big_pixel_evals += tile_plan.bounds.pixel_count();
+            }
+            telemetry.cpu_big_ms += start.elapsed().as_secs_f64() * 1e3;
+            return;
+        }
+
+        // Validation fallback: a few big-oracle samples per tile; any
+        // disagreement or glitched sample recomputes the whole tile at
+        // full precision. Predictions never ship unchecked.
+        let vstart = Instant::now();
+        for tile_plan in tiles {
+            if !self.perturbation_holds(persisted, tile_plan, precision_bits, field) {
+                render_tile_cpu_big(field, persisted, tile_plan, precision_bits);
+                telemetry.big_pixel_evals += tile_plan.bounds.pixel_count();
+                telemetry.perturbation_fallbacks += 1;
+            }
+        }
+        telemetry.perturbation_validation_ms += vstart.elapsed().as_secs_f64() * 1e3;
+    }
+
+    /// Big-oracle spot check of a perturbation-rendered tile.
+    fn perturbation_holds(
+        &self,
+        persisted: &chi_core::Viewport,
+        tile_plan: &TilePlan,
+        precision_bits: u32,
+        field: &ScientificField,
+    ) -> bool {
+        let bounds = &tile_plan.bounds;
+        let n = 4u32;
+        for k in 0..n {
+            let px = bounds.pixel_x + ((2 * k + 1) * bounds.width) / (2 * n);
+            let py = bounds.pixel_y + ((2 * (n - 1 - k) + 1) * bounds.height) / (2 * n);
+            let actual = field.get(px, py);
+            if actual.status == PixelStatus::Unresolved {
+                return false;
+            }
+            let Ok(c) = chi_cpu::big_pixel_center(persisted, px, py, precision_bits) else {
+                return false;
+            };
+            let oracle = chi_cpu::escape_time_big(&c, tile_plan.max_iterations);
+            if actual.status != oracle.status || actual.iteration.abs_diff(oracle.iteration) > 1 {
+                return false;
+            }
+        }
+        true
     }
 
     /// Check a classified tile's samples against the f64 oracle.
@@ -451,8 +609,9 @@ mod tests {
         assert!(plan
             .tiles
             .iter()
-            .all(|t| matches!(t.strategy, ComputeStrategy::CpuBigDirect { .. })));
+            .all(|t| matches!(t.strategy, ComputeStrategy::GpuPerturbation { .. })));
 
+        // Without a GPU the executor must fall back to the big path.
         let mut executor = PlanExecutor::new();
         let (field, telemetry) =
             executor.execute_with_source(None, &resolved, Some(&persisted), &plan);
@@ -461,20 +620,61 @@ mod tests {
         assert!(field.status_fraction(PixelStatus::Escaped) > 0.99);
 
         // Identity spot-check: the executed result must equal a direct
-        // big evaluation of the same pixel at the plan's precision.
-        let Some(TilePlan {
-            strategy: ComputeStrategy::CpuBigDirect { precision_bits },
-            max_iterations,
-            ..
-        }) = plan.tiles.first()
-        else {
-            panic!("expected big tiles");
-        };
+        // big evaluation at the executor's estimated precision.
+        let precision_bits = chi_numerics::estimate_precision_bits(
+            resolved.dx,
+            &chi_numerics::PrecisionGuard::default(),
+        );
         for &(px, py) in &[(0u32, 0u32), (17, 5), (31, 31)] {
-            let c = chi_cpu::big_pixel_center(&persisted, px, py, *precision_bits).expect("maps");
-            let expected = chi_cpu::escape_time_big(&c, *max_iterations);
+            let c = chi_cpu::big_pixel_center(&persisted, px, py, precision_bits).expect("maps");
+            let expected = chi_cpu::escape_time_big(&c, plan.max_iterations);
             assert_eq!(field.get(px, py), expected, "pixel ({px}, {py})");
         }
+    }
+
+    #[test]
+    fn deep_zoom_uses_gpu_perturbation_when_available() {
+        let Ok(gpu) = chi_gpu::GpuContext::new() else {
+            eprintln!("skipping: no GPU adapter available");
+            return;
+        };
+        let persisted = chi_core::Viewport {
+            center_re: "-0.235125".into(),
+            center_im: "0.827215".into(),
+            width: "0.00000000000001".into(),
+            pixel_width: 64,
+            pixel_height: 64,
+        };
+        let resolved = persisted.resolve_f64().expect("resolves");
+        let config = PlannerConfig::default();
+        let planner = RulesPlannerV1 {
+            config: config.clone(),
+        };
+        let plan = plan_frame(&planner, &config, &resolved, 3000, &|_| false);
+
+        let mut executor = PlanExecutor::new();
+        let (field, telemetry) =
+            executor.execute_with_source(Some(&gpu), &resolved, Some(&persisted), &plan);
+
+        assert_eq!(telemetry.reference_orbits, 1, "one center orbit computed");
+        assert!(telemetry.gpu_ms > 0.0, "perturbation ran on GPU");
+        assert_eq!(
+            telemetry.big_pixel_evals, 0,
+            "no full-precision tiles when perturbation validates"
+        );
+        assert_eq!(field.status_fraction(PixelStatus::Unresolved), 0.0);
+        assert!(field.status_fraction(PixelStatus::Escaped) > 0.99);
+
+        // Second identical frame: tile cache serves everything; the
+        // orbit is not recomputed.
+        let plan2 = plan_frame(&planner, &config, &resolved, 3000, &|d| {
+            executor.is_cached(&resolved, d.id, 3000)
+        });
+        let (field2, telemetry2) =
+            executor.execute_with_source(Some(&gpu), &resolved, Some(&persisted), &plan2);
+        assert!(telemetry2.cache_hits > 0);
+        assert_eq!(telemetry2.reference_orbits, 0);
+        assert_eq!(field, field2);
     }
 
     #[test]

@@ -11,6 +11,7 @@ chi-cpu = { path = "../chi-cpu" }
 chi-gpu = { path = "../chi-gpu" }
 chi-numerics = { path = "../chi-numerics" }
 chi-planner = { path = "../chi-planner" }
+chi-reference = { version = "0.1.0", path = "../chi-reference" }
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 

@@ -169,7 +169,18 @@ fn execute(
             });
             outcome.planning_ms = plan_start.elapsed().as_secs_f64() * 1e3;
 
-            let (field, telemetry) = executor.execute(Some(gpu), &viewport, &plan);
+            // Lossless-enough coordinate strings for the deep path: the
+            // app's live state is f64, so 17 significant digits capture
+            // it exactly.
+            let persisted = chi_core::Viewport {
+                center_re: format!("{:.17e}", job.center_re),
+                center_im: format!("{:.17e}", job.center_im),
+                width: format!("{:.17e}", job.width),
+                pixel_width: viewport.pixel_width,
+                pixel_height: viewport.pixel_height,
+            };
+            let (field, telemetry) =
+                executor.execute_with_source(Some(gpu), &viewport, Some(&persisted), &plan);
             outcome.gpu_ms = telemetry.gpu_ms;
             outcome.cpu_ms =
                 telemetry.cpu_ms + telemetry.classify_ms + telemetry.classify_validation_ms;
@@ -200,15 +211,19 @@ fn execute(
     outcome.colorize_ms = colorize_start.elapsed().as_secs_f64() * 1e3;
 
     // Sparse validation against the CPU f64 oracle: cheap relative to
-    // the frame, and it keeps mismatch telemetry always-on.
-    let validate_start = Instant::now();
-    let stride = (viewport.pixel_width / 48).max(8);
-    let report = chi_cpu::compare_sampled(&field, &viewport, stride);
-    outcome.validate_ms = validate_start.elapsed().as_secs_f64() * 1e3;
-    outcome.samples = report.samples;
-    outcome.status_mismatch_rate = report.status_mismatch_rate();
-    outcome.iteration_mismatch_rate = report.iteration_mismatch_rate();
-    outcome.mismatch_points = report.mismatch_points;
+    // the frame, and it keeps mismatch telemetry always-on. Below f64
+    // range the f64 oracle itself is invalid, so validation is skipped
+    // (the executor already validates deep tiles against the big oracle).
+    if job.width >= 1e-12 {
+        let validate_start = Instant::now();
+        let stride = (viewport.pixel_width / 48).max(8);
+        let report = chi_cpu::compare_sampled(&field, &viewport, stride);
+        outcome.validate_ms = validate_start.elapsed().as_secs_f64() * 1e3;
+        outcome.samples = report.samples;
+        outcome.status_mismatch_rate = report.status_mismatch_rate();
+        outcome.iteration_mismatch_rate = report.iteration_mismatch_rate();
+        outcome.mismatch_points = report.mismatch_points;
+    }
 
     Ok(outcome)
 }

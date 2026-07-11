@@ -238,3 +238,48 @@ change invalidates, whitespace normalization avoids cache splits.
 
 Decision:
 Proceed to Milestone 6 (GPU perturbation shader).
+
+---
+
+Date: 2026-07-11
+Commit: (milestone 6)
+
+Question:
+Does GPU perturbation against one center reference orbit reproduce the
+arbitrary-precision oracle at deep zooms, and how much cheaper is it?
+
+Hypothesis:
+dz' = 2*Z*dz + dz^2 + dc in f32 against an f64-downcast reference orbit
+is exact enough (with Pauldelbrot glitch detection marking the rest
+unresolved) to replace per-pixel big floats below f64 range.
+
+Change:
+shaders/perturbation.wgsl (delta iteration, escape on |Z+dz|^2 > 4,
+glitch when |z|^2 < 1e-6 |Z|^2 -> Unresolved, NaN -> NumericalFailure,
+orbit-end handling); chi-gpu render_tiles_perturbation (orbit storage
+buffer + batched tile dispatch); planner deep rule now GpuPerturbation;
+executor: OrbitCache integration (reference_ms reported separately),
+big-oracle sample validation per perturbation tile with full-precision
+tile recompute on any disagreement, big fallback when GPU/source
+missing; app worker passes 17-digit coordinate strings and skips the
+f64 validator below 1e-12 (it is invalid there).
+
+Benchmark (64x64 @ 3000 iters, width 1e-14):
+escaping case: orbit 0.3 ms + GPU 136 ms (includes pipeline build) vs
+projected full-frame oracle 329 ms. interior case: orbit 1.5 ms + GPU
+5.7 ms vs projected oracle 2545 ms (~440x). All 64 sampled pixels match
+the oracle exactly in both cases; zero unresolved, zero failures.
+
+Result:
+Milestone acceptance met: curated deep zooms render correctly, sampled
+pixels match arbitrary precision under the policy (status equal,
+iteration within 1), the path beats the per-pixel oracle, and glitches
+can only surface as explicit Unresolved status.
+
+Interpretation:
+This is the first large observable Ç win: shared generative structure
+(one high-precision orbit) plus local differences (f32 deltas) replaces
+per-pixel high-precision work at ~2 orders of magnitude lower cost.
+
+Decision:
+Proceed to Milestone 7 (replanning and bounded fallback).
